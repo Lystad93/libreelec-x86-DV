@@ -1,8 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef CB1_L1L3_MODEL_H
 #define CB1_L1L3_MODEL_H
 #include <stddef.h>
 #include <stdint.h>
+#define CB1_L1L3_MODEL_VERSION "0.1"
 #ifdef __cplusplus
 extern "C" {
 #endif

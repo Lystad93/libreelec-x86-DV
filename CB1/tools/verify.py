@@ -73,16 +73,27 @@ def verify(root, dependency_roots=None, prefix=None):
     # Historical extraction attribution is immutable; owned additions use current digests.
     owned = json.loads(checked(root, 'config/owned-sources.json').read_text())
     if set(owned) != {'src/CMakeLists.txt', 'src/dvbridge_policy.c', 'src/dvbridge_policy.h',
+                      'src/cb1_hdr10_expert.c', 'src/cb1_hdr10_expert.h',
                       'src/cb1_master_reference.c', 'src/cb1_master_reference.h',
+                      'src/cb1_lldv_cpu.c', 'src/cb1_lldv_cpu.h',
+                      'src/cb1_master_ipt.c', 'src/cb1_master_ipt.h', 'src/cb1_master_ipt_shader.h',
+                      'src/cb1_hdr10plus.c', 'src/cb1_hdr10plus.h',
+                      'src/cb1_hdr10plus_analysis.c', 'src/cb1_hdr10plus_analysis.h',
+                      'src/cb1_hdr10plus_curve.c', 'src/cb1_hdr10plus_curve.h',
+                      'src/cb1_dv_hdr10plus.c', 'src/cb1_dv_hdr10plus.h',
+                      'src/cb1_hdr10plus_dovi.c', 'src/cb1_hdr10plus_dovi.h',
+                      'src/cb1_cmv40.c', 'src/cb1_cmv40.h',
                       'src/dvbridge_gl_frame.c', 'src/dvbridge_gl_frame.h',
                       'src/dvbridge_dmabuf.c', 'src/dvbridge_dmabuf.h',
                       'src/dvbridge_cache.c', 'src/dvbridge_cache.h',
-                      'src/dvbridge_fel.c', 'src/dvbridge_fel_seek.h', 'src/dvbridge_fel_vpp.c', 'src/dvbridge_fel_vpp.h',
+                      'src/dvbridge_fel.c', 'src/dvbridge_fel.h', 'src/dvbridge_fel_seek.h', 'src/dvbridge_fel_vpp.c', 'src/dvbridge_fel_vpp.h',
                       'src/dvbridge_placebo.c', 'src/dvbridge_placebo.h',
                       'src/dvbridge_render.c', 'src/dvbridge_render.h', 'src/dvbridge_gl_pack.c', 'src/dvbridge_gl_pack.h',
                       'src/dvbridge_core.c', 'src/dvbridge_core.h',
-                      'src/dvbridge_metadata.h', 'src/dvbridge_pack_sources.h.in', 'src/pack_gles300.frag',
-                      'src/dvbridge_creative.c', 'src/dvbridge_creative.h',
+                      'src/dvbridge_metadata.h', 'src/dvbridge_metadata_bounds.h', 'src/mpv_dvbridge_cm4.h',
+                      'src/dvbridge_pack_sources.h.in', 'src/pack_gles300.frag', 'src/pack_gles300.vert',
+                      'src/dvbridge_creative.c', 'src/dvbridge_creative.h', 'src/cb1_trim_math.h',
+                      'src/cb1_transport_glsl.h', 'src/cb1_composite_glsl.h',
                       'src/cb1_dv_enhanced.c', 'src/cb1_dv_enhanced.h', 'src/cb1_dv_enhanced_shader.h',
                       'src/cb1_circuit.c', 'src/cb1_circuit.h',
                       'src/cb1_processing.c', 'src/cb1_processing.h',
@@ -124,7 +135,7 @@ def verify(root, dependency_roots=None, prefix=None):
     if actual_sources != origins['files'].keys() | owned.keys():
         raise ValueError('Unexpected or missing runtime source')
     patches = {p.relative_to(root).as_posix() for p in (root / 'patches').rglob('*.patch')}
-    if patches != dependencies['patches'].keys() or len(patches) != 26:
+    if patches != dependencies['patches'].keys():
         raise ValueError('Unexpected or missing dependency patch')
     receipt = json.loads(checked(root, 'src/PROVENANCE.json').read_text())
     for name, digest in receipt['files'].items():

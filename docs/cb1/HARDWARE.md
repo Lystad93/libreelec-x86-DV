@@ -4,37 +4,45 @@
 
 | Family | Dolby Vision support |
 | --- | --- |
-| Intel Core 8th generation and newer | Supported |
-| Intel Core Ultra Series 1 / 2, including 200V | Supported |
-| Intel N-series, including N100 / N150 | Supported |
-| AMD Ryzen 2000G / 3000G and corresponding mobile APUs | Supported |
-| AMD Ryzen 4000 / 5000 APUs, 6000, 7030 / 7035, 7040 / 8040, 8000G, AI 300 | Supported |
+| Intel mobile processors with integrated graphics: Core 8th generation and newer, Core Ultra Series 1 / 2 including 200V, and N-series including N100 / N150 | Supported on native HDMI |
+| Intel desktop processors with integrated graphics: Core 8th generation and newer, and Core Ultra 200S | Supported on the motherboard’s native HDMI output |
+| Intel Core 7th generation, Kaby Lake | Supported on selected paths. [HDMI qualification](INTEL-KABY-LAKE.md) |
+| AMD Ryzen mobile APUs with Radeon graphics: 2000, 3000, 4000, 5000, 6000, 7030, 7035, 7040, 8040 and Ryzen AI 300 | Supported on native HDMI |
+| AMD Ryzen desktop APUs with Radeon graphics: 2000G, 3000G, 4000G, 5000G and 8000G | Supported on the motherboard’s native HDMI output |
 
-AMD entries refer to processors with integrated graphics, not every desktop CPU
-sharing the same Ryzen generation number.
-
-## Dedicated graphics: experimental
+## Dedicated graphics
 
 | Family | Representative models | Status |
 | --- | --- | --- |
-| AMD Radeon RX 5000, RDNA 1 | RX 5500 XT, 5600 XT, 5700 / 5700 XT | Experimental |
-| AMD Radeon RX 6000, RDNA 2 | RX 6400, 6600, 6700 XT, 6800, 6900 XT | Experimental |
-| AMD Radeon RX 7000, RDNA 3 | RX 7600, 7700 XT, 7800 XT, 7900 XT / XTX | Experimental |
-| NVIDIA GeForce GTX 16, Turing | GTX 1650, 1660 | Experimental |
-| NVIDIA GeForce RTX 20, Turing | RTX 2060, 2070, 2080 | Experimental |
-| NVIDIA GeForce RTX 30, Ampere | RTX 3060, 3070, 3080, 3090 | Experimental |
-| NVIDIA GeForce RTX 40, Ada | RTX 4060, 4070, 4080, 4090 | Experimental |
-| NVIDIA GeForce RTX 50, Blackwell | RTX 5060, 5070, 5080, 5090 | Experimental |
+| AMD Radeon RX 5000, RDNA 1 | RX 5500 XT, 5600 XT, 5700 / 5700 XT | Supported |
+| AMD Radeon RX 6000, RDNA 2 | RX 6400, 6600, 6700 XT, 6800, 6900 XT | Supported |
+| AMD Radeon RX 7000, RDNA 3 | RX 7600, 7700 XT, 7800 XT, 7900 XT / XTX | Supported |
+| AMD Radeon RX 9000, RDNA 4 | RX 9070 / 9070 XT | DCN4 transport implemented; physical qualification pending |
+| AMD Radeon RX 550, Lexa | RX 550 (1002:699f) | Experimental, limited native HDMI UHD 23.976 Hz DV/LLDV route; physical qualification pending |
+| AMD Radeon RX Vega M, DCE 11.22 | Vega M GL / GH | Supported, [transport](VEGA-M.md) |
+| Intel Arc A / B | A750, A770, B570, B580 | Supported, [firmware and HDMI](INTEL-ARC.md) |
+| Intel Iris Xe MAX, DG1 | Iris Xe MAX | Supported on an admitted native HDMI path. [Driver and HDMI](INTEL-ARC.md) |
+| NVIDIA GeForce GTX 10, Pascal | GTX 1050, 1060, 1070, 1080 | Supported; matched [R580 driver](PASCAL.md), same image |
+| NVIDIA GeForce GTX 16, Turing | GTX 1650, 1660 | Supported |
+| NVIDIA GeForce RTX 20, Turing | RTX 2060, 2070, 2080 | Supported |
+| NVIDIA GeForce RTX 30, Ampere | RTX 3060, 3070, 3080, 3090 | Supported |
+| NVIDIA GeForce RTX 40, Ada | RTX 4060, 4070, 4080, 4090 | Supported |
+| NVIDIA GeForce RTX 50, Blackwell | RTX 5060, 5070, 5080, 5090 | Supported |
 
-The AMD Dolby Vision driver covers selected DCN 1.x, 2.x and 3.x display engines.
-RX 9000 / DCN 4, Polaris RX 400 / 500 and discrete Vega cards are outside its
-current allowlist. Vega-based Ryzen APUs listed above use a different display path.
+The AMD Dolby Vision driver admits selected DCN1.x,2.x,3.x and DCN4.01/4.2/4.2B
+display engines. DCN4's native color blocks and atomic admission are software
+tested; RX9000 HDMI byte preservation is not physically qualified here.
+Polaris RX400/500 and discrete Vega remain outside the general allowlist. The experimental RX 550 path applies to device 1002:699f at UHD 23.976 Hz in standard TV-led Dolby Vision. Vega-based Ryzen APUs use a different display path.
 
-NVIDIA uses matched 615.78.08 open kernel modules, firmware, proprietary userspace
-and a VAAPI-to-NVDEC bridge. Pascal / GTX 10 and earlier are not supported by this
-driver branch. The open modules require Turing or newer.
+NVIDIA uses matched 620.73.04 open kernel modules, firmware, proprietary userspace
+and a VAAPI-to-NVDEC bridge. The default open-module stack requires Turing or
+newer. Pascal automatically selects the matched R580 580.196.07 stack in the same image.
 [NVIDIA driver requirements](https://github.com/NVIDIA/open-gpu-kernel-modules#compatible-gpus)
 and [licensing](LICENSING.md).
+
+Native HDR10/HLG, HDR10+, converted HDR10+ and DV V1/V2 use distinct admission
+checks. See the [driver/output matrix](DRIVER-COVERAGE.md), including the
+supported NVIDIA packet routes and route-specific restrictions.
 
 ## Output and performance
 
@@ -48,6 +56,12 @@ processing are available, without custom Dolby Vision HDMI output.
 
 Performance depends on hardware, content and rendering mode. Report problems
 with the exact CPU/GPU, display, connection chain, build version and `kodi.log`.
+
+## Performance benchmarks
+
+[RC3 benchmark](BENCHMARKS.md): Intel N100 and AMD Ryzen 5 7430U,
+without the playback GUI. The report includes source profiles, output
+formats, CPU/GPU load, presentation cadence, headroom and missed frames.
 
 ## AMD HDMI 3D
 

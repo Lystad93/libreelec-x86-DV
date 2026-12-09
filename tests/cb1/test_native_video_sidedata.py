@@ -8,6 +8,62 @@ from test_native_video_source import TREE, body
 
 
 class SideDataTests(unittest.TestCase):
+    def test_primary_source_survives_intermittent_carried_metadata(self):
+        self.compile_run(r'''
+#include "cores/VideoSourceSideData.h"
+#include "cores/VideoPlayer/Interface/StreamInfo.h"
+#include <cassert>
+#include <cstring>
+int main() {
+  using S=StreamHdrType;
+  using V=VideoSourceSideData;
+  auto* frame=av_frame_alloc();assert(frame);
+  auto* raw=av_frame_new_side_data(frame,AV_FRAME_DATA_DOVI_RPU_BUFFER,6);assert(raw);
+  const uint8_t rpu[]={0x19,0,0,3,1,0x80};std::memcpy(raw->data,rpu,sizeof(rpu));
+  auto pkt=[&](unsigned serial,const AVFrame* f,const AVDOVIDecoderConfigurationRecord* config,V::Hybrid choice) {
+    return V::Capture(7,serial,AV_CODEC_ID_HEVC,f,config,nullptr,nullptr,choice);
+  };
+  for(unsigned i=0;i<1443;++i) {
+    const bool carried=i%48==0 && i/48<30;
+    auto snapshot=pkt(i+1,carried?frame:nullptr,nullptr,V::Hybrid::DolbyVision);
+    assert(snapshot && snapshot->HasDolbyVision()==carried);
+    assert(snapshot->PrimaryType(S::HDR_TYPE_HDR10)==S::HDR_TYPE_HDR10);
+  }
+  auto* plus=av_dynamic_hdr_plus_create_side_data(frame);assert(plus);
+ plus->application_version=1; plus->num_windows=1;
+ plus->targeted_system_display_maximum_luminance={1000,1};
+ auto& p=plus->params[0];
+ for(auto& max:p.maxscl) max={50000,100000};
+ p.average_maxrgb={30000,100000}; p.fraction_bright_pixels={5,1000};
+ p.num_distribution_maxrgb_percentiles=1;
+ p.distribution_maxrgb[0].percentage=99; p.distribution_maxrgb[0].percentile={70000,100000};
+ p.tone_mapping_flag=1; p.knee_point_x={123,4095}; p.knee_point_y={456,4095};
+ p.num_bezier_curve_anchors=1; p.bezier_curve_anchors[0]={543,1023};
+  auto carried=pkt(1444,frame,nullptr,V::Hybrid::DolbyVision);
+  assert(carried && carried->HasDolbyVision() && carried->HDR10Plus() && !carried->HDR10PlusIsPrimary());
+  assert(carried->PrimaryType(S::HDR_TYPE_HDR10)==S::HDR_TYPE_HDR10);
+  AVDOVIDecoderConfigurationRecord cfg{};
+  cfg.dv_version_major=1;cfg.dv_profile=8;cfg.dv_level=6;cfg.dv_bl_signal_compatibility_id=1;
+  cfg.bl_present_flag=cfg.rpu_present_flag=1;
+  for(const AVFrame* current:{static_cast<const AVFrame*>(nullptr),static_cast<const AVFrame*>(frame)}) {
+    auto dv=pkt(1445,current,&cfg,V::Hybrid::DolbyVision);
+    assert(dv && dv->PrimaryType(S::HDR_TYPE_HDR10)==S::HDR_TYPE_DOLBYVISION);
+    auto selected=pkt(1446,current,&cfg,V::Hybrid::HDR10Plus);
+    assert(selected && selected->PrimaryType(S::HDR_TYPE_DOLBYVISION)==S::HDR_TYPE_HDR10PLUS);
+  }
+  auto neutral=pkt(1447,nullptr,nullptr,V::Hybrid::DolbyVision);
+  assert(neutral->PrimaryType(S::HDR_TYPE_DOLBYVISION)==S::HDR_TYPE_DOLBYVISION);
+  assert(neutral->PrimaryType(S::HDR_TYPE_HDR10PLUS)==S::HDR_TYPE_HDR10PLUS);
+  assert(neutral->PrimaryType(S::HDR_TYPE_HLG)==S::HDR_TYPE_HLG);
+  assert(neutral->PrimaryType(S::HDR_TYPE_NONE)==S::HDR_TYPE_NONE);
+  cfg.dv_level=127;
+  auto invalid=pkt(1448,frame,&cfg,V::Hybrid::DolbyVision);
+  assert(invalid->RejectedSections() && invalid->PrimaryType(S::HDR_TYPE_HDR10)==S::HDR_TYPE_HDR10);
+  av_frame_free(&frame);
+}
+''')
+
+
     def test_production_picture_copy_reset_and_decoder_capture_without_bridge(self):
         header=(TREE/'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodec.h').read_text()
         picture='struct VideoPicture '+body(header,'struct VideoPicture')+';'
@@ -20,26 +76,42 @@ class SideDataTests(unittest.TestCase):
         self.assertTrue('void CDVDVideoCodecFFmpeg::CaptureSourceSideData(' in decoder,
                         'native source static metadata owner is missing')
         capture=body(decoder,'void CDVDVideoCodecFFmpeg::CaptureSourceSideData(')
+        probe=body(decoder,'bool HybridProbePicture(')
         self.compile_run(r'''
 #include "cores/VideoSourceSideData.h"
 #include "cores/VideoPlayer/DVDCodecs/Video/DVMetadataBuffer.h"
+#include "utils/Geometry.h"
 #include <cassert>
 #include <optional>
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/pixdesc.h>
+}
 constexpr double DVD_NOPTS_VALUE=-1;
-enum class StreamHdrType {HDR_TYPE_NONE};
+constexpr int DVD_CODEC_CTRL_DROP=1, LOGINFO=1;
+enum class StreamHdrType {HDR_TYPE_NONE,HDR_TYPE_HDR10PLUS,HDR_TYPE_HLG};
+struct CLog {template<class... Args> static void Log(Args...) {}};
+static bool HybridProbePicture(const AVFrame* frame,int codecFlags) @@PROBE@@
 struct CVideoBuffer {int refs=1; void Release(){--refs;} void Acquire(){++refs;}};
+struct DoviRpu;
 @@PICTURE@@
 @@METHODS@@
 struct Decoder {
  uint64_t m_videoProcessingGeneration=123,m_videoSourceSerial=0;
  std::optional<AVMasteringDisplayMetadata> m_sourceMasteringMetadata;
  std::optional<AVContentLightMetadata> m_sourceLightMetadata;
+ int m_codecControlFlags{};
  struct {AVDOVIDecoderConfigurationRecord dovi{};
+   bool preferHybridHDR10Plus{};
+   StreamHdrType hdrType=StreamHdrType::HDR_TYPE_NONE;
+   AVColorTransferCharacteristic colorTransferCharacteristic=AVCOL_TRC_UNSPECIFIED;
+   AVColorPrimaries colorPrimaries=AVCOL_PRI_UNSPECIFIED;
    std::unique_ptr<AVMasteringDisplayMetadata> masteringMetadata;
    std::unique_ptr<AVContentLightMetadata> contentLightMetadata;
  } m_hints;
- struct {AVCodecID codec_id=AV_CODEC_ID_HEVC;} context;
- decltype(context)* m_pCodecContext=&context;
+ AVCodecContext context{};
+ AVCodecContext* m_pCodecContext=&context;
+ Decoder(){context.codec_id=AV_CODEC_ID_HEVC;}
  AVFrame* m_pFrame=av_frame_alloc();
  ~Decoder(){av_frame_free(&m_pFrame);}
  void Capture(VideoPicture* pVideoPicture) @@CAPTURE@@
@@ -59,7 +131,7 @@ int main(){
  decoder.m_sourceLightMetadata.reset(); decoder.Capture(&first);
  assert(first.sourceSideData->Serial()==3 && first.sourceSideData->JSON()=="{}");
 }
-'''.replace('@@PICTURE@@',picture).replace('@@METHODS@@',methods).replace('@@CAPTURE@@',capture))
+'''.replace('@@PICTURE@@',picture).replace('@@METHODS@@',methods).replace('@@CAPTURE@@',capture).replace('@@PROBE@@',probe))
 
     def test_native_label_is_registered_and_reads_accepted_cache(self):
         manager=(TREE/'xbmc/GUIInfoManager.cpp').read_text()
@@ -114,7 +186,7 @@ int main() {
 }
 '''.replace('@@METHOD@@',code))
 
-    def compile_run(self, program):
+    def compile_run(self, program, libraries=(), objects=()):
         helper = TREE / 'xbmc/cores/VideoSourceSideData.cpp'
         self.assertTrue(helper.exists(), 'native source snapshot producer is missing')
         prefix = Path(os.environ['FFMPEG_TEST_PREFIX'])
@@ -134,8 +206,9 @@ int main() {
                        str(root / 'test.cpp'), str(helper),
                        str(TREE / 'xbmc/utils/Base64.cpp'),
                        str(TREE / 'xbmc/utils/Variant.cpp'),
-                       str(root/'writer.cpp'),
-                       '-L' + str(prefix / 'lib'), '-lavutil', '-lm', '-o', str(root / 'test')]
+                       str(root/'writer.cpp'), *map(str, objects),
+                       '-L' + str(prefix / 'lib'), *('-l' + name for name in libraries),
+                       '-lavutil', '-lm', '-o', str(root / 'test')]
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr[-6000:])
             result = subprocess.run([str(root / 'test')], capture_output=True, text=True)
@@ -273,8 +346,11 @@ void serializeBarrier() {
  std::unique_lock lock(barrierMutex); barrierEntered=true; barrierCV.notify_all();
  barrierCV.wait(lock,[]{return barrierReleased;});
 }
+struct VideoPicture {std::shared_ptr<const VideoSourceSideData> sourceSideData;};
 struct CDataCacheCore {
  std::mutex m_videoPlayerSection;
+ std::shared_ptr<const VideoPicture> m_presentedTestImage;
+ uint64_t m_presentedCaptureSerial{};
  VideoProcessingInfo m_videoProcessingInfo;
  std::shared_ptr<const VideoSourceSideData> m_videoSourceSideData;
  uint64_t m_videoProcessingGeneration{}; bool m_hasAVInfoChanges{};

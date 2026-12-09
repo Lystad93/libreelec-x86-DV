@@ -18,6 +18,13 @@ def body(text, signature):
         end += 1
     return text[start:end]
 
+
+def player_led_selector():
+    """Extract the shared selector alongside the smaller route probes."""
+    source = (TREE/'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVOutputSelection.h').read_text()
+    signature = "inline OutputSelection SelectPlayerLedOutput("
+    return source[source.index(signature):source.index("inline OutputSelection SelectSDRExpansionOutput(")]
+
 class SourceTests(unittest.TestCase):
     def test_dv_configuration_wins_over_hdr_base_in_native_demux(self):
         code=body((TREE/'xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp').read_text(),
@@ -99,7 +106,7 @@ int main() {
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
             (root/'test.cpp').write_text(program)
-            build=subprocess.run(['c++','-std=c++20',str(root/'test.cpp'),'-o',str(root/'test')],capture_output=True,text=True)
+            build=subprocess.run(['c++','-std=c++20','-I'+str(TREE/'xbmc'),str(root/'test.cpp'),'-o',str(root/'test')],capture_output=True,text=True)
             self.assertEqual(build.returncode,0,build.stderr)
             run=subprocess.run([str(root/'test')],capture_output=True,text=True)
             self.assertEqual(run.returncode,0,run.stderr)

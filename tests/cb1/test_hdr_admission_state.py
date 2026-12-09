@@ -8,8 +8,9 @@ from test_native_video_source import TREE, body
 
 class HDRAdmissionStateTests(unittest.TestCase):
     def test_rejected_and_accepted_metadata_requests(self):
-        code = body((TREE / 'xbmc/windowing/gbm/WinSystemGbm.cpp').read_text(),
-                    'bool CWinSystemGbm::SetHDR(')
+        source = (TREE / 'xbmc/windowing/gbm/WinSystemGbm.cpp').read_text()
+        code = body(source, 'bool CWinSystemGbm::SetHDR(')
+        metadata = body(source, 'hdr_output_metadata MakeHDRMetadata(')
         program = r'''
 #include <cassert>
 #include <cmath>
@@ -54,7 +55,8 @@ struct CDRMPropertyBlob {
 struct Connector {bool metadata=true;bool SupportsProperty(const char*) {return metadata;}};
 struct DRM {virtual ~DRM()=default;};
 struct CDRMAtomic : DRM {
- Connector connector;bool connected=true,accept=true;unsigned queued=999;int active=0;
+ Connector connector;bool connected=true,accept=true,pending=false;unsigned queued=999;int active=0;
+ void SetSDRRestorePending(bool value){pending=value;}
  Connector* GetConnector() {return connected?&connector:nullptr;}
  int GetFileDescriptor() {return 3;}
  bool AddProperty(Connector*,const char*,unsigned id) {if(!accept)return false;queued=id;return true;}
@@ -73,11 +75,12 @@ struct SettingsComponent {
 struct CServiceBroker {static inline auto component=std::make_shared<SettingsComponent>();
  static auto GetSettingsComponent() {return component;}};
 struct CLog {template<class... T>static void Log(T...) {} template<class... T>static void LogF(T...) {}};
+hdr_output_metadata MakeHDRMetadata(const VideoPicture& picture, KODI::UTILS::Eotf eotf) @@MAKE_HDR_METADATA@@
 struct CWinSystemGbm {
  std::shared_ptr<DRM> m_DRM=std::make_shared<CDRMAtomic>();
  std::shared_ptr<DisplayInfo> m_info=std::make_shared<DisplayInfo>();
  std::optional<uint64_t> m_queuedHdrMetadata;
- CDRMPropertyBlob m_hdrBlob;
+ CDRMPropertyBlob m_hdrBlob;std::optional<hdr_output_metadata> m_hdrWire;
  KODI::UTILS::Eotf m_eotf=KODI::UTILS::Eotf::TRADITIONAL_SDR;
  bool SetHDR(const VideoPicture* videoPicture) BODY
 };
@@ -125,16 +128,30 @@ int main(int argc,char** argv) {
  } else if(scenario==7) {
    assert(window.SetHDR(&picture));picture.color_transfer=AVCOL_TRC_BT709;
    assert(!window.SetHDR(&picture) && window.m_eotf==Eotf::TRADITIONAL_SDR);
+ } else if(scenario==8) {
+   assert(window.SetHDR(&picture));CServiceBroker::component->settings->enabled=false;
+   assert(!window.SetHDR(nullptr) && drm->pending);
+ } else if(scenario==9) {
+   assert(!window.SetHDR(nullptr) && drm->pending);
+   drm->accept=false;assert(!window.SetHDR(&picture) && drm->pending);
+   drm->accept=true;assert(window.SetHDR(&picture) && !drm->pending && drm->queued==17);
+ } else if(scenario==10) {
+   assert(!window.SetHDR(nullptr) && drm->pending);
+   picture.color_transfer=AVCOL_TRC_BT709;
+   assert(!window.SetHDR(&picture) && drm->pending);
+ } else if(scenario==11) {
+   drm->connected=false;
+   assert(!window.SetHDR(nullptr) && drm->pending);
  }
 }
-'''.replace('BODY', code)
+'''.replace('BODY', code).replace('@@MAKE_HDR_METADATA@@', metadata)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'test.cpp').write_text(program)
             built = subprocess.run(['c++', '-std=c++20', str(root / 'test.cpp'),
                                     '-o', str(root / 'test')], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
-            for scenario in range(8):
+            for scenario in range(12):
                 with self.subTest(scenario=scenario):
                     run = subprocess.run([str(root / 'test'), str(scenario)], capture_output=True, text=True)
                     self.assertEqual(run.returncode, 0, run.stderr)

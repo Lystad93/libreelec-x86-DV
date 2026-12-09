@@ -14,20 +14,22 @@ def atom(tag, data):
     return struct.pack('>I4s', len(data)+8, tag)+data
 
 
-def mp4(kind, packet_pair=None, configuration=None):
+def mp4(kind, packet_pair=None, configuration=None, sample_entry=b'dvh1', clocks=None, frames=2, composition=None):
     """Synthetic framing only, not decodable audiovisual content."""
     packets = [b'\0\0\0\3\x26\1\xaa', b'\0\0\0\3\x26\1\xbb\0\0\0\3\x7c\1\xcc']
     if packet_pair is not None:
         packets = packet_pair
+    if kind in ('ambiguous-reference', 'reversed-reference', 'split-reference'):
+        packets = [*packets, packets[0]]
     matrix = struct.pack('>9I', 65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000)
     ftyp = atom(b'ftyp', b'isom\0\0\0\0isomiso6')
     mvhd = bytearray(100)
     struct.pack_into('>IIIH', mvhd, 12, 1000, 2000, 65536, 256)
     mvhd[36:72] = matrix
-    struct.pack_into('>I', mvhd, 96, 3)
+    struct.pack_into('>I', mvhd, 96, len(packets)+1)
 
     def track(i, offset):
-        width, height = (3840, 2160) if i == 0 else (1920, 1080)
+        width, height = (3840, 2160) if i != 1 else (1920, 1080)
         tkhd = bytearray(84)
         struct.pack_into('>I', tkhd, 0, 3)
         struct.pack_into('>I', tkhd, 12, i+1)
@@ -35,7 +37,8 @@ def mp4(kind, packet_pair=None, configuration=None):
         tkhd[40:76] = matrix
         struct.pack_into('>II', tkhd, 76, width<<16, height<<16)
         mdhd = bytearray(24)
-        struct.pack_into('>IIH', mdhd, 12, 1000, 2000, 0x55c4)
+        clock, duration = clocks[i] if clocks else (1000, 1000)
+        struct.pack_into('>IIH', mdhd, 12, clock, frames*duration, 0x55c4)
         hdlr = bytearray(24)
         hdlr[8:12] = b'vide'
         visual = bytearray(78)
@@ -44,32 +47,46 @@ def mp4(kind, packet_pair=None, configuration=None):
         struct.pack_into('>H', visual, 40, 1)
         struct.pack_into('>HH', visual, 74, 24, 65535)
         hvcc = configuration if configuration is not None else bytes([1])+bytes(20)+bytes([3, 0])
-        codec = b'hvc1'
+        codec = sample_entry if i == 1 else b'hvc1'
         extra = atom(b'hvcC', hvcc)
-        if i == 1 and kind in ('paired', 'missing-reference'):
-            codec = b'dvh1'
+        if i == 1 and kind in ('paired', 'declared-no-reference', 'missing-reference', 'ambiguous-reference',
+                               'reversed-reference', 'split-reference'):
             flags = (7<<9)|(9<<3)|6  # P7.9, RPU + EL, no BL in this track.
             extra += atom(b'dvcC', bytes([1, 0, flags>>8, flags&255, 0x60])+bytes(19))
         stsd = atom(b'stsd', bytes(4)+struct.pack('>I', 1)+atom(codec, visual+extra))
-        stts = atom(b'stts', struct.pack('>4I', 0, 1, 2, 1000))
-        stsc = atom(b'stsc', struct.pack('>5I', 0, 1, 1, 2, 1))
-        stsz = atom(b'stsz', struct.pack('>5I', 0, 0, 2, len(packets[i]), len(packets[i])))
+        stts = atom(b'stts', struct.pack('>4I', 0, 1, frames, duration))
+        stsc = atom(b'stsc', struct.pack('>5I', 0, 1, 1, frames, 1))
+        stsz = atom(b'stsz', struct.pack('>3I', 0, len(packets[i]), frames))
         stco = atom(b'stco', struct.pack('>3I', 0, 1, offset))
-        stss = atom(b'stss', struct.pack('>4I', 0, 2, 1, 2))
-        stbl = atom(b'stbl', stsd+stts+stsc+stsz+stco+stss)
+        stss = atom(b'stss', struct.pack('>2I', 0, frames)+struct.pack('>'+str(frames)+'I', *range(1, frames+1)))
+        ctts = b''
+        if composition is not None:
+            offsets = composition[i]
+            entries = b''.join(struct.pack('>2I', 1, offset) for offset in offsets)
+            ctts = atom(b'ctts', struct.pack('>2I', 0, len(offsets))+entries)
+        stbl = atom(b'stbl', stsd+stts+ctts+stsc+stsz+stco+stss)
         mdia = atom(b'mdia', atom(b'mdhd', mdhd)+atom(b'hdlr', hdlr)+atom(b'minf', stbl))
         tref = b''
-        if i == 1 and kind != 'independent':
-            tref = atom(b'tref', atom(b'vdep', struct.pack('>I', 99 if kind == 'missing-reference' else 1)))
+        if i == 1 and kind not in ('independent', 'declared-no-reference'):
+            refs = [1, 3] if kind in ('ambiguous-reference', 'split-reference') else (
+                [3, 1] if kind == 'reversed-reference' else [99 if kind == 'missing-reference' else 1])
+            dependencies = (b''.join(atom(b'vdep', struct.pack('>I', ref)) for ref in refs)
+                            if kind == 'split-reference' else atom(b'vdep', b''.join(
+                                struct.pack('>I', ref) for ref in refs)))
+            tref = atom(b'tref', dependencies)
         return atom(b'trak', atom(b'tkhd', tkhd)+tref+mdia)
 
-    moov = atom(b'moov', atom(b'mvhd', mvhd)+track(0, 0)+track(1, 0))
+    moov = atom(b'moov', atom(b'mvhd', mvhd)+b''.join(track(i, 0) for i in range(len(packets))))
     offset = len(ftyp)+len(moov)+8
-    moov = atom(b'moov', atom(b'mvhd', mvhd)+track(0, offset)+track(1, offset+2*len(packets[0])))
-    return ftyp+moov+atom(b'mdat', packets[0]*2+packets[1]*2)
+    tracks = []
+    for i, packet in enumerate(packets):
+        tracks.append(track(i, offset))
+        offset += frames*len(packet)
+    moov = atom(b'moov', atom(b'mvhd', mvhd)+b''.join(tracks))
+    return ftyp+moov+atom(b'mdat', b''.join(packet*frames for packet in packets))
 
 
-def transport(kind, m2ts=False):
+def transport(kind, m2ts=False, hevc_el=False):
     """Minimal PAT/PMT/PES with HDMV or explicit DV dependency signalling."""
     def section(table, body):
         data = bytes([table])+struct.pack('>H', 0xb000+len(body)+4)+body
@@ -96,7 +113,7 @@ def transport(kind, m2ts=False):
             info = b''
             stream_type = 0x24
             if kind in ('dovi', 'late') and pid == el:
-                stream_type = 6
+                stream_type = 0x24 if hevc_el else 6
                 if descriptor:
                     flags = (7<<9)|(9<<3)|6
                     desc = bytes([1, 0, flags>>8, flags&255])+struct.pack('>H', base<<3)+b'\x60'
@@ -116,6 +133,14 @@ def transport(kind, m2ts=False):
 
 
 class DualCarriage(unittest.TestCase):
+    def test_mp4_reported_layer_clocks_keep_exact_pts_and_payloads(self):
+        self.run_carriage([('clocks-paired.mp4', mp4('paired', clocks=[(24000,1001), (480000,20020)], frames=64), True)])
+
+    def test_mp4_seek_uses_presentation_clock_for_declared_dolby_peer(self):
+        offsets = [[0, 1000, 0, 0], [0, 0, 0, 0]]
+        self.run_carriage([(f'composition-{kind}.mp4', mp4(kind, frames=4, composition=offsets),
+                            kind == 'paired') for kind in ('paired', 'independent')])
+
     def test_joined_length_prefixed_tracks_keep_their_seek_framing(self):
         # Two uniform synthetic 64x64 IDR pictures, generated without media input.
         hvcc = base64.b64decode('AQQIAAAAn6gAAAAAHvAA/P34+AAADwMgAAEAF0ABDAH//wQIAAADAJ+oAAADAAAeugJAIQABACdCAQEECAAAAwCfqAAAAwAAHqAggQWW6SkwvAWgIAAAAwAgAAADACEiAAEABkQBwHGBEg==')
@@ -128,6 +153,18 @@ class DualCarriage(unittest.TestCase):
                            ('unrelated-vdep.mp4', mp4('unrelated-vdep'), False),
                            ('missing-reference.mp4', mp4('missing-reference'), False)])
 
+    def test_mp4_declared_layer_reference_accepts_hevc_sample_entries(self):
+        self.run_carriage([(tag.decode()+'-'+kind+'.mp4', mp4(kind, sample_entry=tag), want)
+                           for tag in (b'hvc1', b'hev1')
+                           for kind, want in (('paired', True), ('independent', False),
+                                              ('unrelated-vdep', False), ('missing-reference', False),
+                                              ('declared-no-reference', False))])
+
+    def test_mp4_ambiguous_layer_references_are_not_paired(self):
+        self.run_carriage([(tag.decode()+'-'+kind+'.mp4', mp4(kind, sample_entry=tag), False)
+                           for tag in (b'dvh1', b'dvhe', b'hvc1', b'hev1')
+                           for kind in ('ambiguous-reference', 'reversed-reference', 'split-reference')])
+
     def test_ts_group_admission_and_unrelated_pid_rejection(self):
         self.run_carriage([('hdmv.ts', transport('hdmv'), True),
                            ('hdmv.m2ts', transport('hdmv', True), True),
@@ -137,6 +174,11 @@ class DualCarriage(unittest.TestCase):
 
     def test_late_ts_descriptor_updates_initialized_codec(self):
         self.run_carriage([('late.ts', transport('late'), True)])
+
+    def test_late_group_preserves_saved_base_for_assembly(self):
+        data = transport('late', hevc_el=True)
+        self.run_carriage([('late-start.ts', data, True), ('late-start-el.ts', data, True),
+                           ('late-start-audio.ts', data, True)])
 
     def run_carriage(self, fixtures):
         root_name = os.environ.get('CB1_CARRIAGE_ROOT')
@@ -155,18 +197,35 @@ class DualCarriage(unittest.TestCase):
         layer = code.index('      int64_t layerPosition = -1;')
         reset = code[code.rfind('#ifdef HAVE_DVBRIDGE', 0, layer)+len('#ifdef HAVE_DVBRIDGE'):layer]
         seek_byte = body(code, 'bool CDVDDemuxFFmpeg::SeekByte(')
+        rebuild_start = code.index('          // update streams')
+        rebuild = code[rebuild_start:code.index('          pPacket =', rebuild_start)]
         program = r'''
 #define HAVE_DVBRIDGE 1
 #include "cores/VideoPlayer/DVDDemuxers/BlurayDovi.h"
+#include "cores/VideoPlayer/Interface/DemuxPacket.h"
 #include <cassert>
 #include <climits>
 #include <cstdio>
+#include <cstdarg>
 #include <mutex>
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/dovi_meta.h>
 #include <libavcodec/avcodec.h>
+#include <libavutil/log.h>
 #include "dvbridge_fel_seek.h"
+}
+std::deque<AVPacket*> scripted;
+std::vector<std::string> associationLogs;
+void associationLog(void*,int,const char* pattern,va_list args){
+ if(!strncmp(pattern,"DV MOV association",18)){
+  char line[512];vsnprintf(line,sizeof(line),pattern,args);associationLogs.emplace_back(line);
+ }
+}
+extern "C" int __real_av_read_frame(AVFormatContext*,AVPacket*);
+extern "C" int __wrap_av_read_frame(AVFormatContext* f,AVPacket* p){
+ if(scripted.empty())return __real_av_read_frame(f,p);
+ auto* next=scripted.front();scripted.pop_front();av_packet_move_ref(p,next);av_packet_free(&next);return 0;
 }
 enum { DVDSTREAM_TYPE_BLURAY=1,LOGINFO,LOGWARNING,LOGERROR };
 struct CLog { template<class... T> static void Log(T&&...) {} };
@@ -176,26 +235,116 @@ struct Component {Settings* GetSettings(){static Settings s;return &s;}};
 struct CServiceBroker {static Component* GetSettingsComponent(){static Component c;return &c;}};
 struct Input {bool IsStreamType(int){return false;}};
 struct CDemuxStream {int index;};
-constexpr double DVD_NOPTS_VALUE=-1;
 struct CDVDDemuxFFmpeg {
  AVFormatContext* m_pFormatContext{};bool m_bMatroska{};Input input;Input* m_pInput{&input};
  std::unique_ptr<CBlurayDovi> m_blurayDovi;int m_blurayBase{-1},m_blurayEnhancement{-1};
+ DemuxPacket::DoviLayerTimes m_blurayTiming;
+ uint64_t m_blurayEpoch{};
+ unsigned m_doviGroups=0,m_program=0;
+ bool m_blurayAwaitBase=false;
  std::mutex m_critSection;double m_currentPts{};
  struct {int result{};AVPacket pkt{};} m_pkt;
  struct AVCodecParametersDeleter {void operator()(AVCodecParameters* p)const{avcodec_parameters_free(&p);}};
  void InitBlurayDovi(unsigned int);int ReadBlurayDovi(AVPacket*);CDemuxStream* AddStream(int);
+ void CreateStreams(unsigned program){InitBlurayDovi(program);}
+ void RebuildForTest(){ REBUILD_BODY }
  void BeforeSeek() { RESET_BODY }
  bool SeekByte(int64_t pos) SEEK_BYTE
 };
-''' .replace('RESET_BODY', reset).replace('SEEK_BYTE', seek_byte) + code[start:end] + code[add_start:add_end] + r'''
+''' .replace('RESET_BODY', reset).replace('SEEK_BYTE', seek_byte).replace('REBUILD_BODY', rebuild) + code[start:end] + code[add_start:add_end] + r'''
  return new CDemuxStream{streamIdx}; // Unchanged stream-construction boundary.
 }
 int main(int argc,char**argv) {
- setvbuf(stdout,nullptr,_IONBF,0);av_log_set_level(AV_LOG_QUIET);
+ setvbuf(stdout,nullptr,_IONBF,0);av_log_set_level(AV_LOG_INFO);av_log_set_callback(associationLog);
  assert(av_find_input_format("mov") && av_find_input_format("mpegts"));
  for(int i=1;i<argc;i+=2)for(int disabled : {0,2}){
+  associationLogs.clear();
   CDVDDemuxFFmpeg d;assert(avformat_open_input(&d.m_pFormatContext,argv[i],nullptr,nullptr)==0);
+  if(strstr(argv[i],"composition-")){
+   auto* f=d.m_pFormatContext;
+   const bool grouped=atoi(argv[i+1]);
+   assert(f->nb_stream_groups==unsigned(grouped));
+   f->flags|=AVFMT_FLAG_NOPARSE|AVFMT_FLAG_NOFILLIN;
+   assert(av_seek_frame(f,0,1000,AVSEEK_FLAG_BACKWARD)==0);
+   AVPacket* p=av_packet_alloc();assert(p);
+   int64_t pts[]={AV_NOPTS_VALUE,AV_NOPTS_VALUE};
+   while((pts[0]==AV_NOPTS_VALUE||pts[1]==AV_NOPTS_VALUE)&&av_read_frame(f,p)>=0){
+    assert(p->stream_index>=0&&p->stream_index<2);
+    auto& first=pts[p->stream_index];
+    if(first==AV_NOPTS_VALUE)first=p->pts;
+    av_packet_unref(p);
+   }
+   assert(pts[0]==2000 && pts[1]==(grouped?2000:1000));
+   av_packet_free(&p);avformat_close_input(&d.m_pFormatContext);continue;
+  }
+  if(strstr(d.m_pFormatContext->iformat->name,"mov")){
+   bool declared=false;
+   for(unsigned n=0;n<d.m_pFormatContext->nb_streams;n++){
+    const auto* cp=d.m_pFormatContext->streams[n]->codecpar;
+    const auto* sd=av_packet_side_data_get(cp->coded_side_data,cp->nb_coded_side_data,AV_PKT_DATA_DOVI_CONF);
+    if(sd && sd->size>=sizeof(AVDOVIDecoderConfigurationRecord)){
+     const auto* config=(const AVDOVIDecoderConfigurationRecord*)sd->data;
+     declared|=config->dv_profile==7 && config->el_present_flag && !config->bl_present_flag && config->rpu_present_flag;
+    }
+   }
+   assert(associationLogs.size()==(declared?(strstr(argv[i],"missing-reference")?2:1):0));
+   if(declared){
+    const auto& line=associationLogs.front();
+    assert(line.find("el_track=2 ")!=std::string::npos && line.find("codec_tag=0x")!=std::string::npos);
+    const bool ambiguous=strstr(argv[i],"ambiguous-reference") || strstr(argv[i],"reversed-reference") || strstr(argv[i],"split-reference");
+    assert(line.find(ambiguous?"vdep_count=2":"vdep_count=")!=std::string::npos);
+    assert(line.find(strstr(argv[i],"declared-no-reference")?"reason=no-vdep":ambiguous?"reason=ambiguous-vdep":"reason=declared")!=std::string::npos);
+    if(strstr(argv[i],"missing-reference"))assert(associationLogs.back().find("reason=missing-base")!=std::string::npos);
+   }
+  }
   bool want=atoi(argv[i+1]);mode=disabled;
+  if(strstr(argv[i],"late-start")){
+   d.InitBlurayDovi(UINT_MAX);assert(!d.m_blurayDovi);
+   while(av_read_frame(d.m_pFormatContext,&d.m_pkt.pkt)==0){
+    if(d.m_pFormatContext->nb_stream_groups)break;
+    av_packet_unref(&d.m_pkt.pkt);
+   }
+   const bool startsEl=strstr(argv[i],"start-el");
+   const bool startsAudio=strstr(argv[i],"start-audio");
+   if(startsEl){
+    while(d.m_pkt.pkt.stream_index!=1){av_packet_unref(&d.m_pkt.pkt);
+     assert(av_read_frame(d.m_pFormatContext,&d.m_pkt.pkt)==0);}
+   }
+   assert(d.m_pFormatContext->nb_stream_groups==1 && d.m_pkt.pkt.stream_index==int(startsEl));
+   const auto savedPts=d.m_pkt.pkt.pts;
+   if(startsAudio){
+    // Model a queued audio packet returned while an EL triggers group discovery internally.
+    for(int j=0;j<3;j++){
+     const uint8_t el[]={0,0,0,1,0x26,1,uint8_t(j?0x22:0x11),0,0,0,1,0x7c,1,0xcc};
+     const uint8_t bl[]={0,0,0,1,0x26,1,0xaa};
+     auto* next=av_packet_alloc();assert(next && av_new_packet(next,j==1?sizeof(bl):sizeof(el))==0);
+     memcpy(next->data,j==1?bl:el,next->size);next->stream_index=j==1?0:1;
+     next->pts=next->dts=savedPts+(j?3754:0);
+     scripted.push_back(next);
+    }
+    auto* audio=avformat_new_stream(d.m_pFormatContext,nullptr);assert(audio && audio->index==2);
+    audio->codecpar->codec_type=AVMEDIA_TYPE_AUDIO;audio->codecpar->codec_id=AV_CODEC_ID_PCM_S16LE;
+    d.m_pkt.pkt.stream_index=2;
+   }
+   d.m_pkt.result=0;d.RebuildForTest();
+   if(!disabled){
+    assert(d.m_blurayDovi && d.m_blurayDovi->Pending()==(!startsEl && !startsAudio));
+    if(startsAudio){assert(d.m_pkt.result==0 && d.m_pkt.pkt.stream_index==2);av_packet_unref(&d.m_pkt.pkt);}
+    else assert(d.m_pkt.result<0 && !d.m_pkt.pkt.data && "Saved BL must be queued, not emitted unjoined");
+    AVPacket* joined=av_packet_alloc();assert(joined);
+    int status;
+    status=d.ReadBlurayDovi(joined);
+    assert(status==0 && joined->stream_index==0 && joined->pts==savedPts+((startsEl||startsAudio)?3754:0));
+    const uint8_t marker=startsAudio?0x22:0xbb;
+    std::vector<uint8_t> expected={0,0,0,1,0x26,1,0xaa,0,0,0,1,0x7c,1,0xcc};
+    assert(joined->size==int(expected.size()) && !memcmp(joined->data,expected.data(),expected.size()));
+    const auto& companion=d.m_blurayTiming.enhancement;
+    assert(companion && companion->size==7 && companion->data[6]==marker);
+    av_packet_free(&joined);
+   }else assert(d.m_pkt.result==0 && d.m_pkt.pkt.data && !d.m_blurayDovi);
+   for(auto* p:scripted)av_packet_free(&p);scripted.clear();
+   av_packet_unref(&d.m_pkt.pkt);avformat_close_input(&d.m_pFormatContext);continue;
+  }
   if(strstr(argv[i],"late.ts")){
    assert(d.m_pFormatContext->nb_stream_groups==0);
    AVPacket* packet=av_packet_alloc();int ret;bool received=false;
@@ -252,14 +401,19 @@ int main(int argc,char**argv) {
    AVPacket* packet=av_packet_alloc();int count=0,ret;
    const bool mov=strstr(d.m_pFormatContext->iformat->name,"mov");
    while((ret=d.ReadBlurayDovi(packet))==0){
-    const uint8_t expected[]={0,0,0,1,0x26,1,0xaa,0,0,0,1,0x7e,1,0x26,1,0xbb,0,0,0,1,0x7c,1,0xcc};
+    const uint8_t expected[]={0,0,0,1,0x26,1,0xaa,0,0,0,1,0x7c,1,0xcc};
+    const uint8_t expectedEL[]={0,0,0,1,0x26,1,0xbb};
     assert(packet->stream_index==bl && packet->size==sizeof(expected) && !memcmp(packet->data,expected,sizeof(expected)));
-    const int64_t timestamp=mov ? count*1000 : 90000+count*3754;
+    const auto& companion=d.m_blurayTiming.enhancement;
+    assert(companion && companion->size==sizeof(expectedEL) &&
+           !memcmp(companion->data,expectedEL,sizeof(expectedEL)));
+    const bool clocks=strstr(argv[i],"clocks-paired");
+    const int64_t timestamp=mov ? count*(clocks?1001:1000) : 90000+count*3754;
     assert(packet->pts==timestamp && packet->dts==timestamp);
-    assert(packet->duration==(mov ? 1000 : 0));
+    assert(packet->duration==(mov ? (clocks?1001:1000) : 0));
     count++;av_packet_unref(packet);
    }
-   assert(ret==AVERROR_EOF && count==(mov ? 2 : 32) && !d.m_blurayDovi->Pending());av_packet_free(&packet);
+   assert(ret==AVERROR_EOF && count==(mov ? (strstr(argv[i],"clocks-paired")?64:2) : 32) && !d.m_blurayDovi->Pending());av_packet_free(&packet);
    d.m_blurayDovi->Reset(true);assert(!d.m_blurayDovi->Pending());
    mode=2;d.InitBlurayDovi(UINT_MAX);assert(!d.m_blurayDovi);
    assert(!av_packet_side_data_get(d.m_pFormatContext->streams[bl]->codecpar->coded_side_data,d.m_pFormatContext->streams[bl]->codecpar->nb_coded_side_data,AV_PKT_DATA_DOVI_CONF));
@@ -289,7 +443,7 @@ int main(int argc,char**argv) {
                                                  '-Wl,-rpath,'+prefix+'/lib']
             built = subprocess.run([compiler, '-std=c++20', '-O2', '-I'+str(TREE/'xbmc'),
                                     '-I'+str(Path(__file__).resolve().parents[2]/'CB1/src'), *dependency_flags,
-                                    str(source), '-lavformat', '-lavcodec', '-lavutil', '-o', str(binary)],
+                                    str(source), '-Wl,--wrap=av_read_frame', '-lavformat', '-lavcodec', '-lavutil', '-o', str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             path = '/'+folder.relative_to(runtime).as_posix() if target else str(folder)

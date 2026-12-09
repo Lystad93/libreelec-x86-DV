@@ -1,140 +1,216 @@
-# LibreELEC with Dolby Vision and AMD 3D support
+<p>
+  <img src="docs/cb1/images/libreelec-cb1-studio-header.png" alt="LibreELEC × CB1. Precision video processing for Kodi, with Dolby Vision Master Reference, CB1 Studio and CB1 NScale." width="100%">
+</p>
 
-Dolby Vision playback and HDR10 conversion in Kodi, powered by **CB1**, an
-open-source Dolby Vision processing engine. Intel and AMD integrated graphics
-are supported. Dedicated AMD Radeon and NVIDIA GeForce GPUs are experimental.
+LibreELEC × CB1 is a LibreELEC build for x86-64 media PCs. Watch Dolby Vision, HDR10+, HLG, SDR and UHD Blu-ray ISOs, with playback circuits for TVs and projectors.
 
-**R1.0.0 Beta5** · LibreELEC 13 · Kodi 22 RC1 · CB1 0.3
+- **Full Dolby Vision playback, including FEL, LLDV, CMv4.0** From streaming encodes to UHD Blu-ray remuxes.
+- **Dolby Vision Master Reference.** TV-led playback with full FEL reconstruction on compatible displays. [See DMDreview’s grayscale comparison](#dolby-vision-output-accuracy)
+- **Dolby Vision rendering for HDR10 displays.** Full FEL reconstruction and HDR10 calibrated to your display’s peak brightness, black level and gamut.
+- **HDR10+ dynamic metadata.** Native HDR10+, Dolby Vision to HDR10+ conversion, and HDR10+ scene data for Dolby Vision output.
+- **Native playback and conversions.** Dolby Vision, HDR10, HDR10+, HLG and SDR for TVs and projectors.
+- **SDR to HDR10 and Dolby Vision.** GPU-based SDR expansion to 1,000-nit HDR10 or 600-nit TV-led Dolby Vision, with native SDR unchanged by default.
+- **Full Blu-ray menus.** HDMV and BD-J on Blu-ray and UHD ISOs, with chapters, extras, audio and subtitles.
+- **Blu-ray 3D over HDMI.** MVC frame packing on compatible systems, plus side-by-side and top-and-bottom.
+- **On-the-fly picture controls.** Switch circuits and upscalers during playback, inspect HDMI output and choose an upscaler by resolution, source frame rate or folder.
+- **CB1 Studio.** Create picture profiles in your browser and see compatible changes on your TV as you edit.
+- **CB1 NScale.** Neural video upscaling, with a Fast option for lower-power GPUs.
 
-[Downloads](https://github.com/CroqueMr/libreelec-x86-DV/releases)
-· [Release notes](docs/cb1/RELEASE.md)
-· [Report an issue](https://github.com/CroqueMr/libreelec-x86-DV/issues)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/cb1/images/cb1-preview-version-dark.svg">
+  <img src="docs/cb1/images/cb1-preview-version-light.svg" alt="CB1-R2.0.0 · CB1 2.0" width="100%">
+</picture>
 
-No external player or proprietary Dolby SDK is required.
+<p align="center">
+  <a href="https://github.com/CroqueMr/libreelec-CB1/releases">Downloads and release notes</a> ·
+  <a href="docs/cb1/SOFTWARE-UPDATE.md">Software updates</a> ·
+  <a href="#native-hdmi-compatibility">HDMI compatibility</a> ·
+  <a href="#recommended-hardware">Recommended hardware</a> ·
+  <a href="#dolby-vision-output-accuracy">Output accuracy</a> ·
+  <a href="#cb1-studio">CB1 Studio</a> ·
+  <a href="#cb1-nscale">CB1 NScale</a> ·
+  <a href="#benchmarks-and-upscalers">Benchmarks and upscalers</a> ·
+  <a href="#add-ons">Add-ons</a> ·
+  <a href="#whats-next">What's next?</a> ·
+  <a href="#found-a-bug-or-have-a-feature-suggestion">Report a bug or suggest a feature</a>
+</p>
 
-## Supported Dolby Vision profiles
+## CB1 Studio
 
-| Profile | Support |
-| --- | --- |
-| 5 | Yes |
-| 7 MEL | Yes |
-| 7 FEL | Yes, including enhancement-layer reconstruction |
-| 8.1 / 8.2 / 8.4 | Yes |
-| 10 | Yes |
-| 9, legacy profiles, 20 | No |
+![Dolby Vision movie → DV to SDR conversion → optional custom tone mapping → SDR output](docs/cb1/images/cb1-studio-circuit-profile.png)
 
-CM2.9 and CM4 metadata are supported. Mode availability depends on the source
-format and the active output capabilities.
+Choose a playback circuit for your source and display. For example, select **DV to SDR conversion** for a Dolby Vision movie on an SDR display. Add an **HDR → SDR** profile if you want to customise the tone mapping. The display still receives SDR.
 
-## Rendering modes
+### Optional Profile
 
-| Source | Mode | Output | Purpose |
+Start with the default profile and adjust it to your liking, or create your own from scratch.
+
+- **Tone mapping** — shape the curve with highlight compression, expansion, shadow lift and filters for specific brightness ranges.
+- **Luminance** — adjust brightness and contrast, including how near-black detail is rendered.
+- **Color** — adjust saturation and color temperature.
+- **Calibration & CLF** — set reference white and display black, or import a compatible 1D CLF LUT.
+
+Use **Live Edit** to compare the original and adjusted picture during compatible playback. Save a profile and assign it to a circuit in Studio or Kodi. Choose **None** to use the circuit's built-in processing. [Get started with CB1 Studio](docs/cb1/STUDIO.md)
+
+[![CB1 Studio Live Edit, with the tone mapping curve on the left and the Onscreen view on the right](docs/cb1/images/cb1-studio-tone-mapping-onscreen.png)](docs/cb1/images/cb1-studio-tone-mapping-onscreen.png)
+
+*CB1 Studio during Dolby Vision → SDR playback.*
+
+## Player Information and Quick Switch
+
+### Player Information
+
+[![Player Information showing Dolby Vision Master Reference, full FEL and TV-led output on the Ryzen 5 7430U](docs/cb1/images/player-information-amd-1917-bright.png)](docs/cb1/images/player-information-amd-1917-bright.png)
+
+### Quick Switch
+
+[![Quick Switch with the Circuits tab open and Dolby Vision Master Reference selected](docs/cb1/images/quick-switch-r130-1917.png)](docs/cb1/images/quick-switch-r130-1917.png)
+
+*Press **Left** for upscalers or **Right** for rendering circuits. [Playback controls](docs/cb1/PLAYBACK.md#playback-panels).*
+
+## Dolby Vision
+
+Common sources include **Profile 5**, **Profile 7 MEL/FEL**, **Profile 8.1/8.2/8.4**, and **Profile 10**. Circuit availability also depends on the exact source and output. [Playback settings](docs/cb1/PLAYBACK.md) · [Circuit versions](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/CIRCUITS.md)
+
+| Circuit | Output | What it does |
+| --- | --- | --- |
+| [Dolby Vision : Master Reference](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/MASTER-REFERENCE.md) | Dolby Vision, TV-led | State-of-the-art Dolby Vision output with uncompromised precision. |
+| [Dolby Vision : Reference](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md#dolby-vision-reference) | Dolby Vision, TV-led | Optimized Dolby Vision output with imperceptible quality loss, significantly reducing GPU load. |
+| [Dolby Vision : Adaptive HDR Mapping](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md#authored-dolby-vision-adaptive-hdr-mapping) | Dolby Vision, TV-led | Uses the configured display profile and scene metadata to expand selected highlights and midtones. |
+| [Dolby Vision : LLDV Reference](docs/cb1/LLDV.md#native-low-latency-dolby-vision) | Dolby Vision, player-led | Maps to the display target read from its Dolby Vision EDID. |
+| [HDR10 : Rendering](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md#dolby-vision-to-hdr10-rendering) | HDR10 | Uses source mastering information and scene guidance. |
+| [HDR10 : LLDV Reference conversion](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md#dolby-vision-to-lldv-reference--hdr10-output) | HDR10 | Maps to a manually configured HDR10 target with compatible creative guidance. |
+| [HDR10+ : Conversion](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/HDR10PLUS.md#metadata-conversion) | HDR10+ | Reconstructs the image and generates frame-owned dynamic metadata for an HDR10+ display. |
+| [SDR : Conversion](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/SDR-HLG.md#sdr-values-and-presentation) | SDR, BT.709 by default | Reconstructs Dolby Vision and maps it to the selected SDR target. |
+| [Kodi : Default](docs/cb1/NATIVE-PLAYBACK.md#dolby-vision) | Kodi-selected | Uses Kodi’s original playback and fallback behavior. |
+
+**Reference vs Master Reference.** Both reconstruct applicable FEL and send the Dolby Vision metadata to the TV for TV-led display mapping. Reference substantially reduces GPU work, with small image differences intended to be imperceptible in normal viewing. Master Reference preserves the highest reconstruction precision with exact source-domain arithmetic and dedicated FEL filters on admitted sources. [Processing and metadata](docs/cb1/PROCESSING.md#reference-and-master-reference) · [Matched image crops and GPU measurements](docs/reports/master-reference-vs-standard-2026-10-21.md)
+
+## HDR10+
+
+| Circuit | Output | What it does |
+| --- | --- | --- |
+| [HDR10+ : Native](docs/cb1/NATIVE-PLAYBACK.md#hdr10-native) | HDR10+ | Preserves the decoded picture and authored dynamic metadata on a compatible HDMI chain. |
+| [Dolby Vision : Rendering](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/HDR10PLUS.md#hdr10-to-dolby-vision) | Dolby Vision, TV-led | Preserves the source picture and uses HDR10+ scene statistics to generate Dolby Vision metadata. |
+| [SDR : Conversion](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/SDR-HLG.md#sdr-values-and-presentation) | SDR, BT.709 by default | Maps the picture to the independent SDR target using available scene statistics. |
+| [Kodi : Default](docs/cb1/NATIVE-PLAYBACK.md#hdr10-kodi-default) | HDR10 | Uses the ordinary Kodi HDR path. Select **HDR10+ : Native** to send the source dynamic metadata. |
+
+## HDR10 and HLG
+
+| Source | Circuit | Output | What it does |
 | --- | --- | --- | --- |
-| Dolby Vision | **Dolby Vision Standard** | Dolby Vision, TV-Led | Prioritize performance with near-imperceptible image differences |
-| Dolby Vision | **Dolby Vision Master Reference** | Dolby Vision, TV-Led | Preserve original pixels and metadata as accurately as possible, aiming for bit-perfect playback |
-| Dolby Vision | **Dolby Vision Adaptive HDR Mapping** | Dolby Vision, TV-Led | Expand highlights and selected midtones for the configured TV, guided by source metadata |
-| Dolby Vision | **HDR10 Reference Basic** | HDR10 | Convert using source mastering information and scene guidance, without TV configuration |
-| Dolby Vision | **HDR10 Reference Expert** | HDR10 | Map to the configured TV peak and gamut using compatible creative metadata |
-| Dolby Vision | **Dolby Vision Disabled (native Kodi)** | Native Kodi output | Use Kodi's original playback and fallback behavior |
-| HDR10 | **Dolby Vision Reference (AI)** | Dolby Vision, TV-Led | Generate L1/L3 scene metadata using image analysis and LightGBM, without an enhancement grade |
-| HDR10 | **Dolby Vision Adaptive HDR Mapping (AI)** | Dolby Vision, TV-Led | Combine AI scene metadata with controlled highlight expansion |
-| HDR10 | **HDR10 Native** | HDR10 | Keep native Kodi HDR10 playback |
-| SDR / HLG | **Native** | Native SDR / HLG | Keep native Kodi playback |
+| HDR10 | [HDR10 : Native](docs/cb1/NATIVE-PLAYBACK.md#hdr10) | HDR10 | Keeps native HDR10 playback on a compatible display. |
+| HDR10 | [Dolby Vision : Rendering](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md#reference-output) | Dolby Vision, TV-led | Derives Dolby Vision scene metadata through image analysis and a LightGBM model. |
+| HDR10 | [Dolby Vision : Adaptive HDR Mapping](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md#adaptive-hdr-mapping-output) | Dolby Vision, TV-led | Combines generated scene metadata with highlight expansion for the configured display. |
+| HDR10 | [SDR : Conversion](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/SDR-HLG.md#sdr-values-and-presentation) | SDR, BT.709 by default | Maps the original PQ picture to the selected SDR target. |
+| HLG | [HLG : Native](docs/cb1/NATIVE-PLAYBACK.md#hlg) | HLG | Keeps the original HLG signal on a compatible display. |
+| HLG | [Dolby Vision : Rendering](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/SDR-HLG.md#plain-hlg-to-dv-reference) | Dolby Vision, TV-led | Normalizes HLG to the BT.2100 reference display before scene analysis and Dolby Vision output. |
+| HLG | [SDR : Conversion](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/SDR-HLG.md#plain-hlg-to-sdr) | SDR | Maps the original HLG picture to the selected SDR target. |
 
-Adaptive HDR Mapping and HDR10 Expert require a TV profile. Standard, Master
-Reference, Basic and Reference AI do not.
+## SDR
 
-For metadata use, curves and mode differences, see [processing and algorithms](docs/cb1/PROCESSING.md).
+| Circuit | Output | What it does |
+| --- | --- | --- |
+| [SDR : Native](docs/cb1/NATIVE-PLAYBACK.md#sdr) | SDR | Default. Plays the original SDR source through Kodi, with BT.709 or supported BT.2020 output. |
+| [HDR10 : Rendering](docs/cb1/PLAYBACK.md#sdr-default-playback) | HDR10 | Expands eligible SDR content in the CB1 GPU engine using a fixed 1,000-nit output target. |
+| [Dolby Vision : Rendering](docs/cb1/PLAYBACK.md#sdr-default-playback) | Dolby Vision, TV-led | Expands eligible SDR content using a fixed 600-nit target and generated L1 metadata and neutral L3. |
 
-### Quick rendering selection
+Video upscaling is selected by source resolution, not dynamic range. Native SDR is the default; the two new circuits require compatible output and sufficient GPU headroom.
 
-Change rendering mode during playback. The bottom-right menu shows the choices
-for the current source and explains unavailable modes.
+## CB1 NScale
 
-![Beta4 quick rendering menu on Avatar with Master Reference active](docs/cb1/images/beta4-quick-rendering-menu.png)
+CB1 NScale is a neural video upscaler trained from scratch to reconstruct UHD detail while preserving the original grain, textures and natural edges, rather than artificially sharpening the picture. It adapts the scaling pipeline to the enlargement ratio.
 
-Press **O** to cycle through **Player information**, **rendering selection** and
-**video only**. Play/pause and seek remain available with either panel open.
+- **CB1 NScale** — prioritizes reconstruction fidelity.
+- **CB1 NScale Fast** — optimized for low-power GPUs and the default for new profiles in the official R1.4.0 image.
 
-### Player information
+Both work independently of the selected SDR, HDR, HLG or Dolby Vision circuit. No upscaling is applied at native output resolution. The separately licensed NScale bundle is included in the release image, not the public source tree.
 
-Source and output formats, Dolby Vision profile, CM version, BL/EL/FEL status,
-metadata, active rendering mode, Fast state and supported GPU render-engine usage.
-HDR10 and SDR show their relevant information without empty Dolby Vision sections.
+[CB1 NScale repository](https://github.com/CroqueMr/CB1-NScale) · [Interactive image comparison and GPU/CPU measurements](https://croquemr.github.io/CB1-NScale-Comparison/) · [Performance and settings](docs/cb1/PERFORMANCE-GUIDE.md#cb1-nscale-and-nscale-fast)
 
-![Beta4 Player information on Avatar in Master Reference with its audio track](docs/cb1/images/beta4-player-information-master-reference.png)
+## Native HDMI compatibility
 
-GPU usage is Kodi's render-engine load, including visible menus. It is not total
-GPU or video-decoder load. [Controls and settings](docs/cb1/PLAYBACK.md).
+Use a native HDMI port wired to the GPU. DisplayPort and USB-C to HDMI converters are outside this support list.
 
-## Install or update
+- **Intel** — Integrated graphics on mobile and desktop Core 8th Gen or newer, selected 7th Gen Kaby Lake systems, Core Ultra Series 1/2, and N-series including N100/N150. Dedicated GPUs include Arc A/B and Iris Xe MAX.
+- **AMD** — Ryzen APUs with Radeon graphics: mobile 2000–6000, 7030/7035/7040/8040 and Ryzen AI 300, plus desktop 2000G/3000G/4000G/5000G/8000G. Dedicated GPUs include Radeon RX 5000/6000/7000 and Vega M. RX 550 support is experimental. RX 9000 awaits physical HDMI validation.
+- **NVIDIA** (experimental compatibility; not recommended) — Dedicated GeForce GTX 10/16 and RTX 20/30/40/50. The x86-64 image automatically selects the matching R580 or R620 stack; physical validation remains incomplete.
 
-Choose the matching version from [releases](https://github.com/CroqueMr/libreelec-x86-DV/releases):
+[Full hardware list](docs/cb1/HARDWARE.md) · [HDMI output support by format](docs/cb1/DRIVER-COVERAGE.md)
 
-| File | Use |
-| --- | --- |
-| `.img.gz` | Write to installation media for a fresh installation |
-| `.tar` | Copy into LibreELEC's update directory and reboot |
-| `sources.tar.zst` + `vendor-inputs.tar.zst` | Rebuild the release; not required for installation |
+### Dolby Vision on other platforms
 
-Settings are in **Kodi > Settings > Player > Videos**.
-Standard Dolby Vision is the default. Fast rendering defaults to Auto for the
-other eligible CB1 modes. [Build instructions](docs/cb1/BUILD.md).
+Dedicated community builds, separate from the main x86-64 image:
 
-## AMD HDMI 3D
+- **Raspberry Pi 5** — TV-led Dolby Vision with output matching CB1 Master Reference at the same settings. [dangerouslaser's dedicated build](https://github.com/dangerouslaser/libreelec-rpi-dv)
+- **Intel NUC 11 (CM11EBV58W)** — Parade PS185 DP-to-HDMI PCON, with TV-led Dolby Vision, HDR10 and HBR audio via [Snuffpig's dedicated fork](https://github.com/Snuffpig/libreelec-CB1-intel-pcon).
 
-| Source | Playback |
-| --- | --- |
-| MVC Blu-ray ISO | Decode both views and use HDMI frame packing on compatible displays |
-| Side-by-side / top-and-bottom | Native Kodi stereoscopic playback and output selection |
-| 1080p half-SBS | Additional HDMI stereo modes at 24, 50 and 60 Hz |
+## Recommended hardware
 
-3D uses Kodi's native playback path, not CB1 conversion or Adaptive processing.
-A 3D-capable display and suitable glasses are required.
-[3D setup and compatibility](docs/cb1/3D.md).
+- **Recommended minimum for native playback up to 4K60 and conversions below 30 fps** — AMD Ryzen 5 **3500U**, Intel **N100**, or better. Includes full FEL in TV-led Dolby Vision Master Reference
+- **More headroom for LLDV Reference (up to 30 fps) and demanding high-frame-rate conversions** — AMD Ryzen 3 **7330U**, Intel Core **i3-1315U**, or faster graphics.
+  
+Native playback and converted playback have different GPU costs. 4K60 SDR conversion may exceed the N100’s headroom, particularly with the playback controls open. Native LLDV is limited to source rates up to 30 fps.
 
-## Hardware
+**Future features may be more demanding and will likely require faster hardware.**
 
-| Hardware | Dolby Vision support |
-| --- | --- |
-| Intel iGPU: Core 8th gen and newer, Core Ultra Series 1 / 2, N-series | Supported |
-| AMD iGPU: Ryzen 2000G / 3000G and corresponding mobile APUs, 4000 / 5000 APUs, 6000, 7030 / 7035, 7040 / 8040, 8000G, AI 300 | Supported |
-| AMD dedicated GPU: Radeon RX 5000 / 6000 / 7000 series | Experimental |
-| NVIDIA dedicated GPU: GeForce GTX 16, RTX 20 / 30 / 40 / 50 series | Experimental |
-| Other hardware | Dolby Vision processing to HDR10 where supported; no custom Dolby Vision HDMI output |
+Both tiers require native HDMI. [Performance details](docs/cb1/PERFORMANCE-GUIDE.md#hardware-reference-points)
 
-Performance depends on hardware, content and rendering mode. Prior N100 tests
-covered Master Reference with 4K FEL remuxes and 4K60 content.
-Heavier conversions require more GPU performance.
+## Dolby Vision output accuracy
 
-For problems, open an issue with the exact CPU/GPU, display, connection chain,
-build version and `kodi.log`. [Hardware details](docs/cb1/HARDWARE.md).
+<a href="https://www.youtube.com/watch?v=-9wbVaEgMX8">
+  <img src="docs/cb1/images/dolby-vision-grayscale-comparison-studio.svg" alt="Independent grayscale comparison of Dolby Vision Master Reference, AM6B+ and Dune" width="100%">
+</a>
 
-## Known issues or limitation
+*DMDreview’s synthetic grayscale test on LibreELEC R1.0.0 Beta5. Lower is better. Master Reference had the fewest samples differ from the reference in each of the three measured components.* [Watch the analysis](https://www.youtube.com/watch?v=-9wbVaEgMX8)
 
-- Screenshots are unavailable in Dolby Vision Master Reference.
-- Heavy conversions and visible menus can exceed N100 rendering capacity, especially at 60 FPS.
-- Adaptive HDR Mapping remains subject to visual refinement.
-- Dedicated AMD and NVIDIA GPU support is experimental.
-- HDR10 Support issue on Intel 8th & 9th gen.
-- HDR10+ not supported. 
+## Benchmarks and upscalers
 
-## Components and documentation
+- **Reference vs Master Reference** — image crops, amplified differences and GPU measurements from two matched film samples. [Image and performance report](docs/reports/master-reference-vs-standard-2026-10-21.md)
+- **Video upscalers** — matching live-action and animation crops, median and P95 GPU time, with Kodi Default identified. Choose one rule by resolution, frame rate or folder, or set one filter for all videos. [Settings and results](docs/cb1/PERFORMANCE-GUIDE.md#video-upscalers) · [AMD comparison PDF](docs/reports/upscaler-comparison-amd.pdf)
+- **FEL upscaling** — enlarges the enhancement layer during Dolby Vision reconstruction. [VAAPI, Bilinear and Reference GPU comparison](docs/cb1/FEL-UPSCALING.md)
 
-[Documentation index](docs/cb1/README.md).
+## Add-ons
 
-| Component | Role |
-| --- | --- |
-| Linux display drivers | Dolby Vision signaling, output validation and HDMI transport |
-| Kodi | Playback, audio, frame pairing, controls, information and CB1 integration |
-| CB1 | Dolby Vision open-source engine: reconstruction, conversion, Adaptive processing and output metadata |
-| FFmpeg / libplacebo | Matched metadata, decoding integration and rendering patches |
+Optional community-maintained tools, installed separately:
 
-- [Processing and algorithms](docs/cb1/PROCESSING.md)
-- [Playback and settings](docs/cb1/PLAYBACK.md)
-- [Hardware support](docs/cb1/HARDWARE.md) and [AMD HDMI 3D](docs/cb1/3D.md)
-- [Build](docs/cb1/BUILD.md) and [versions](docs/cb1/VERSIONS.md)
-- [Licensing and credits](docs/cb1/LICENSING.md)
-- [Upstream LibreELEC README](docs/cb1/UPSTREAM.md)
+- **[CB1 PlayerProcessInfo](https://github.com/frodo19/service-cb1-ppi)** by frodo19 — Customize the Player Information panel's colours, text styling and transparency.
 
-No affiliation with or certification by LibreELEC, Kodi, Dolby, Intel, AMD or NVIDIA.
+## What's next?
+
+- **Stability and performance** — The priority is a stable, high-performance build across supported hardware, formats and playback circuits.
+- **Bug fixes** — Investigate and fix previously unknown bugs reported through [GitHub Issues](https://github.com/CroqueMr/libreelec-CB1/issues).
+- **New features** — Add features based on user suggestions.
+
+## Found a bug or have a feature suggestion?
+
+For general questions and build discussion, see [Contributing](.github/CONTRIBUTING.md).
+
+For bugs and performance problems, [open a GitHub issue](https://github.com/CroqueMr/libreelec-CB1/issues/new/choose). I’ll take a look and get back to you as soon as I can.
+
+For new features, [send your suggestion privately](https://docs.google.com/forms/d/e/1FAIpQLSfCZxNrMoGxVIr-opLA5n26QcMsr47SdQeT1zauwZ8nZCksEA/viewform). Tell me what you’re trying to do and what’s missing today. An email address is required so we can reply and keep you informed about your suggestion.
+
+**For a bug report**
+
+1. In Kodi, go to **Settings → System → Logging → Enable debug logging**.
+2. Reproduce the problem.
+3. Open **Settings → LibreELEC → System → Submit Log**. Choose **Upload latest Kodi log and configs, and view the short URL**. If Kodi crashed, upload the latest crash log from the same menu as well.
+4. Paste the short URL shown on screen into your issue. Include the build version, GPU, TV or projector, HDMI chain, source format, selected circuit and steps to reproduce.
+5. Turn debug logging off after you share the log.
+
+[More diagnostics](docs/cb1/DIAGNOSTICS.md)
+
+## Documentation
+
+[Component versions and source repositories](docs/cb1/VERSIONS.md) · [Processing and metadata](docs/cb1/PROCESSING.md) · [Algorithms](https://github.com/CroqueMr/CB1/blob/f7d9dd1b72ad9b994c363a3e7d25052a22cbfb1b/docs/ALGORITHMS.md) · [Blu-ray menus and subtitles](docs/cb1/PLAYBACK.md#bitmap-subtitles-and-blu-ray-menus) · [AMD HDMI 3D](docs/cb1/3D.md) · [Audio](docs/cb1/AUDIO-INFORMATION.md) · [Full documentation index](docs/cb1/README.md) · [Licensing and credits](docs/cb1/LICENSING.md)
+
+LibreELEC × CB1 is an unofficial community build made possible by the LibreELEC project. It is independent of Dolby, Intel, AMD, and NVIDIA.
+
+<p align="center">
+  <a href="https://opencollective.com/libreelec/donate">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/cb1/images/donate-libreelec.png">
+      <img src="docs/cb1/images/donate-libreelec-light.png" alt="Donate to LibreELEC via Open Collective" width="278">
+    </picture>
+  </a>
+</p>

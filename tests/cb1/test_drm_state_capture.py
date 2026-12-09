@@ -1,4 +1,4 @@
-"""Run shipped TV-Led capture and HDR10 admission against DRM boundary doubles."""
+"""Run shipped DV transport capture and HDR10 admission against DRM boundary doubles."""
 import os
 from pathlib import Path
 import re
@@ -14,10 +14,7 @@ def source(relative):
     override = os.environ.get('CB1_DRM_STATE_SOURCE')
     if override:
         return (Path(override) / relative).read_text()
-    patch = (ROOT / 'projects/Generic/patches/kodi/kodi-9990-native-dv.patch').read_text()
-    section = patch.split('+++ b/' + relative + '\n', 1)[1]
-    section = re.split(r'\n(?:diff --git |--- )', section, maxsplit=1)[0]
-    return '\n'.join(line[1:] for line in section.splitlines() if line.startswith('+')) + '\n'
+    return shipped_code(relative)
 
 
 DRM_BOUNDARY = r'''
@@ -52,7 +49,7 @@ struct CDRMPropertyBlob {
   CDRMPropertyBlob()=default;
   CDRMPropertyBlob(int,const void* data,unsigned length) {
     if (!badClone && length==4 && data==hdrBytes) {value=777; ++clones;}
-    if (!badClone && length==27) {
+    if (!badClone && (length==27 || length==24)) {
       value=778; ++clones;
       auto* bytes=static_cast<const unsigned char*>(data);
       transportBytes.assign(bytes,bytes+length);
@@ -76,8 +73,13 @@ struct CDRMObject {
     auto it=props.find(name); return it==props.end() ? std::nullopt : std::optional<uint64_t>(it->second);
   }
   bool SupportsProperty(const char* name) const {return props.contains(name);}
+  std::optional<uint64_t> ReadPropertyValue(const char* name) const {return GetPropertyValue(name);}
   bool IsConnected() const {return true;}
-  std::optional<uint64_t> GetPropertyEnumValue(const char* name,const char*) const {
+  std::optional<uint64_t> GetPropertyEnumValue(const char* name,const char* value) const {
+    if (std::string(name)=="NV_CONNECTOR_COLOR_FORMAT")
+      return std::string(value)=="RGB" ? std::optional<uint64_t>(1) : std::nullopt;
+    if (std::string(name)=="NV_CONNECTOR_OUTPUT_BPC")
+      return std::string(value)=="auto" ? std::optional<uint64_t>(0) : std::nullopt;
     return badEnum==name ? std::nullopt : GetPropertyValue(name);
   }
   unsigned GetId() const {return 30;}
@@ -87,15 +89,17 @@ struct CDRMObject {
 struct CDRMAtomic {
   CDRMObject connector{{{"DVBRIDGE_DV_STANDARD_LAB",0},{"max bpc",12},
                        {"Broadcast RGB",0},{"Colorspace",0},{"DVBRIDGE_HDR10_DEEP_COLOR",0}}, {}};
-  CDRMObject crtc,plane;
+  CDRMObject crtc,plane,reconnected;
+  CDRMObject* selected=&connector;
   std::map<std::string,uint64_t> staged;
-  CDRMObject* GetConnector() {return &connector;}
+  bool acceptProperties=true;
+  CDRMObject* GetConnector() {return selected;}
   CDRMObject* GetCrtc() {return &crtc;}
   CDRMObject* GetGuiPlane() {return &plane;}
   CDRMObject* GetVideoPlane() {return nullptr;}
   int GetFileDescriptor() const {return 4;}
   bool AddProperty(CDRMObject* object,const char* name,uint64_t value) {
-    if(!object->props.contains(name)) return false;
+    if(!acceptProperties || !object->props.contains(name)) return false;
     staged[name]=value; return true;
   }
 };
@@ -131,16 +135,20 @@ struct CWinSystemGbmGLESContext {
 ''' + admission + r'''
 int main() {
   CDRMAtomic drm;
+  drm.connector.props["DVBRIDGE_HDR10_DEEP_COLOR"]=1;
   CDVBridgeState state;
   assert(state.Capture(drm));
   assert(std::string(state.CaptureFailure())=="none");
   assert(state.Stage(drm,false));
   assert(drm.staged.at("DVBRIDGE_DV_STANDARD_LAB")==1);
   assert(drm.staged.at("max bpc")==8);
+  assert(drm.staged.at("DVBRIDGE_HDR10_DEEP_COLOR")==0);
   assert(!drm.staged.contains("HDR_OUTPUT_METADATA"));
   assert(state.Stage(drm,true));
   assert(drm.staged.at("DVBRIDGE_DV_STANDARD_LAB")==0);
   assert(drm.staged.at("max bpc")==12);
+  assert(state.Before("DVBRIDGE_HDR10_DEEP_COLOR")==1);
+  assert(drm.staged.at("DVBRIDGE_HDR10_DEEP_COLOR")==0);
   CDRMAtomic other;
   assert(!state.Stage(other,false));
   CWinSystemGbmGLESContext window{&drm};
@@ -187,10 +195,94 @@ int main() {
   plane.plane_id=30;
   assert(state.Capture(drm));
   assert(std::string(state.CaptureFailure())=="none");
+  state.Restored();
+
+  // One capture can stage both transports and restore the ordinary baseline.
+  drm.connector.props["CB1_LLDV_FORMAT"]=0;
+  drm.connector.props["HDR_OUTPUT_METADATA"]=33;
+  assert(state.Capture(drm));
+  assert(state.Stage(drm,false) && drm.staged.at("CB1_LLDV_FORMAT")==0);
+  assert(state.StagePlayerLed(drm,1,8));
+  assert(drm.staged.at("DVBRIDGE_DV_STANDARD_LAB")==0);
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==1);
+  assert(drm.staged.at("HDR_OUTPUT_METADATA")==0);
+  assert(state.StagePlayerLed(drm,2,8) && drm.staged.at("CB1_LLDV_FORMAT")==2);
+  assert(!state.StagePlayerLed(drm,0,8));
+  drm.selected=&drm.reconnected;
+  assert(!state.StagePlayerLed(drm,1,8) && !state.Stage(drm,true));
+  assert(state.Captured() && clones==1);
+  drm.selected=&drm.connector;
+  assert(state.Stage(drm,false));
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==0);
+  assert(drm.staged.at("DVBRIDGE_DV_STANDARD_LAB")==1);
+  assert(state.Stage(drm,true) && drm.staged.at("HDR_OUTPUT_METADATA")==777);
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==0 && drm.staged.at("DVBRIDGE_DV_STANDARD_LAB")==0);
+  state.Restored(); assert(clones==0);
+
+  // The LLDV driver property works independently of the TV-led property.
+  drm.connector.props.erase("DVBRIDGE_DV_STANDARD_LAB");
+  assert(state.CapturePlayerLed(drm) && state.StagePlayerLed(drm,1,8));
+  assert(state.Stage(drm,true));
+  state.Restored();
+  drm.connector.props["CB1_LLDV_FORMAT"]=1;
+  assert(!state.CapturePlayerLed(drm) && !state.Captured());
+  drm.connector.props.erase("CB1_LLDV_FORMAT");
+  assert(!state.CapturePlayerLed(drm) && !state.Captured());
+
+  // NVIDIA retains the ordinary properties and keeps its two signaling owners exclusive.
+  drm.connector.props["CB1_LLDV_FORMAT"]=0;
+  drm.connector.props["NV_HDMI_VSIF_METADATA"]=0;
+  drm.connector.props["dithering mode"]=0;
+  drm.staged.clear();
+  assert(state.CapturePlayerLed(drm));
+  assert(state.CapturedBackend()==CDVBridgeState::Backend::NVIDIA);
+  assert(state.StagePlayerLed(drm,1,8));
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==1);
+  assert(drm.staged.at("NV_HDMI_VSIF_METADATA")==0);
+  assert(drm.staged.at("max bpc")==8);
+  assert(state.Stage(drm,false));
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==0);
+  assert(drm.staged.at("NV_HDMI_VSIF_METADATA")==778);
+  assert(state.Stage(drm,true));
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==0);
+  assert(drm.staged.at("NV_HDMI_VSIF_METADATA")==0);
+  assert(drm.staged.at("max bpc")==12);
+  state.Restored();
+  assert(clones==0);
+  drm.connector.props["NV_HDMI_VSIF_METADATA"]=33;
+  assert(!state.CapturePlayerLed(drm) && !state.Captured());
+
+  // R620 vendor defaults belong to the transport while its capture is active.
+  drm.connector.props["NV_HDMI_VSIF_METADATA"]=0;
+  drm.connector.props["NV_CONNECTOR_COLOR_FORMAT"]=2; // YCbCr422
+  drm.connector.props["NV_CONNECTOR_OUTPUT_BPC"]=1; // 6 bpc
+  assert(state.Capture(drm));
+  assert(state.Stage(drm,false));
+  assert(drm.staged.at("NV_CONNECTOR_COLOR_FORMAT")==1);
+  assert(drm.staged.at("NV_CONNECTOR_OUTPUT_BPC")==0);
+  assert(drm.staged.at("max bpc")==8);
+  drm.acceptProperties=false;
+  assert(!state.StagePlayerLed(drm,3,12) && state.Captured());
+  drm.acceptProperties=true;
+  assert(state.StagePlayerLed(drm,3,12));
+  assert(drm.staged.at("NV_CONNECTOR_COLOR_FORMAT")==1);
+  assert(drm.staged.at("NV_CONNECTOR_OUTPUT_BPC")==0);
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==3 && drm.staged.at("max bpc")==12);
+  assert(state.StagePlayerLed(drm,6,10));
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==6 && drm.staged.at("max bpc")==10);
+  assert(state.Stage(drm,true));
+  assert(drm.staged.at("NV_CONNECTOR_COLOR_FORMAT")==2);
+  assert(drm.staged.at("NV_CONNECTOR_OUTPUT_BPC")==1);
+  assert(drm.staged.at("CB1_LLDV_FORMAT")==0 && drm.staged.at("max bpc")==12);
+  state.Restored();
+  assert(clones==0);
 }
 '''
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
+            gamut = folder / "windowing/gbm/SDROutputGamut.h"
+            gamut.parent.mkdir(parents=True)
+            gamut.write_text(source("xbmc/windowing/gbm/SDROutputGamut.h"))
             for name, content in {'DRMObject.h': DRM_BOUNDARY, 'DRMConnector.h': '#include "DRMObject.h"\n', 'DRMAtomic.h': '#include "DRMObject.h"\n',
                                   'DVBridgeState.h': header, 'DVBridgeState.cpp': cpp, 'check.cpp': program}.items():
                 (folder / name).write_text(content)

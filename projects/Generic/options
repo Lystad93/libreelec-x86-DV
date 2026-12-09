@@ -1,6 +1,10 @@
-CUSTOM_VERSION="${CUSTOM_VERSION:-DV-R1.0.0-Beta5}"
-BUILDER_VERSION="${BUILDER_VERSION:-DV-R1.0.0 Beta5}"
+CUSTOM_VERSION="${CUSTOM_VERSION:-CB1-R2.0.0}"
+BUILDER_VERSION="${BUILDER_VERSION:-CB1-R2.0.0}"
+BUILDER_NAME="${BUILDER_NAME:-Community & CroqueMr}"
 CB1_HDR10_AI="${CB1_HDR10_AI:-yes}"
+if [ "${DEVICE}" = "Generic" ]; then
+  CUSTOM_IMAGE_NAME="${CUSTOM_IMAGE_NAME:-${DISTRONAME}-${TARGET_ARCH}-${OS_VERSION}-${CUSTOM_VERSION}}"
+fi
 
 ################################################################################
 # setup system defaults
@@ -55,6 +59,10 @@ CB1_HDR10_AI="${CB1_HDR10_AI:-yes}"
 # setup project defaults
 ################################################################################
 
+  # Keep USB adapters and add native /dev/cec* adapters when hardware exposes them.
+    CEC_SUPPORT="yes"
+    CEC_FRAMEWORK_SUPPORT="yes"
+
   # additional Firmware to use (dvb-firmware, misc-firmware, wlan-firmware)
   # Space separated list is supported,
   # e.g. FIRMWARE="dvb-firmware misc-firmware wlan-firmware"
@@ -67,7 +75,7 @@ CB1_HDR10_AI="${CB1_HDR10_AI:-yes}"
     ADDITIONAL_DRIVERS+=""
 
   # additional packages to install:
-    ADDITIONAL_PACKAGES+=" pciutils"
+    ADDITIONAL_PACKAGES+=" pciutils bdj-runtime"
 
   # Default size of the ova image, in MB, e.g. 4096
     OVA_SIZE="4096"

@@ -33,6 +33,9 @@ struct CDRMAtomic {
   bool IsSelectedModeCommitted() const {return committed;}
   bool IsActive() const {return active;}
   bool SetActive(bool value) {active=value;return true;}
+  struct Connector {bool SupportsProperty(const char*)const{return false;}} connector;
+  Connector* GetConnector(){return &connector;}
+  bool AddProperty(Connector*,const char*,unsigned){return true;}
   Mode* GetSelectedMode() {return &mode;}
   bool FlipPageTransactional(gbm_bo*,bool,bool=false) {
     commits.push_back(active); return static_cast<int>(commits.size())!=reject;
@@ -57,9 +60,11 @@ struct CWinSystemGbm {
   std::shared_ptr<CDRMAtomic> m_DRM=std::make_shared<CDRMAtomic>();
   std::shared_ptr<GBM> m_GBM=std::make_shared<GBM>();
   bool CompleteDVBridgePage() {return true;}
+  bool SupportsDVOutputMode() const {return true;}
   unsigned requeues=0;
-  bool RequeueOutputProperties() {++requeues;return true;}
-  bool FlipDVBridgePage(CDVBridgeState&,bool,bool=false,bool=false);
+  bool StageTransportPreferences(){return true;}
+ bool RequeueOutputProperties() {++requeues;return true;}
+  bool FlipDVBridgePage(CDVBridgeState&,bool,bool=false,bool=false,gbm_bo* = nullptr,bool=false);
 };
 METHOD
 int main() {

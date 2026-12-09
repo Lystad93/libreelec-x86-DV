@@ -1,15 +1,16 @@
 # Dolby Vision Master Reference
 
-Circuit: `CB1-DVDVMR.0.4`. Engine: `CB1 0.3`.
+Circuit version **1.0** · Engine **CB1 1.1**
+
+**Purpose.** Preserve the highest reconstruction precision when sending Dolby Vision to a TV-led display. Use exact integer reconstruction and dedicated FEL filters on supported sources.
 
 Opt-in integer reconstruction for source-domain Dolby Vision output.
-Standard playback and the existing conversion circuits are unchanged.
 
 ## Admitted output
 
 - Sources up to 3840x2160, including 1080p and cropped movies, fitted into a
   qualified 3840x2160 Dolby Vision HDMI carrier.
-- PQ YCC, 12-bit reconstruction and exactly representable source colour matrices
+- PQ YCC or Profile 5 IPT-PQ-C2, 12-bit reconstruction and exactly representable source colour matrices
   accepted by the existing source-domain transport.
 - Decoded 8/10-bit BL and, when required, frame-matched raw 8/10-bit EL.
 - NV12, P010 or planar 10-bit 4:2:0 storage, with left or top-left chroma.
@@ -18,18 +19,24 @@ Standard playback and the existing conversion circuits are unchanged.
 - ESSL 3.10 or desktop GLSL 4.00 and renderable FP32 component planes.
 - Default spatial filters and a single mapping partition.
 
-IPT/Profile 5, HLG, custom filters, invalid geometry, other chroma positions
+HLG, custom filters, invalid geometry, other chroma positions
 and unsafe arithmetic are not admitted. The existing output-selection fallback
-applies. A rejected Master frame never silently uses Standard reconstruction.
+applies. A rejected Master frame never silently uses Reference reconstruction.
 
-Fast is effectively off. FEL uses `Reference GPU`, independently of the saved
-VAAPI/Nearest preference. Preferences are retained for other circuits. No display
-calibration is required.
+FEL uses `Reference GPU`, independently of the saved VAAPI/Nearest preference.
+The exact reconstruction has no quality toggle. No display calibration is required.
 
-Standard always uses Fast, even when the global preference is Off. Master never
-uses Fast, even when the preference is On. In Auto, sustained low presentation
-headroom switches Master to Standard for the current playback and announces the
-change only after successful Standard presentation. Preferences are not rewritten.
+Profile 5 retains its full-range IPT-PQ-C2 domain through integer RPU reshaping,
+chroma resampling and RGB8 tunnel packing. Its original colour matrices,
+offsets and creative metadata are transmitted for TV-Led processing. Movie
+pixels do not undergo a YCbCr/RGB/LMS conversion or a PQ/linear round trip.
+The diagnostic Master Reference IPT mode uses this same Profile 5 path.
+GUI conversion is confined to the overlay footprint; the IPT black code is zero.
+
+Automatic Master-to-Reference recovery is off by default. When explicitly enabled,
+sustained low presentation margin can select Reference for the current playback.
+The notification appears only after successful Reference presentation. The saved
+Master selection is not rewritten.
 
 Canonical MEL has no active residual. Its unused EL filter flag does not require
 an EL image or an EL spatial filter. Non-trivial NLQ still requires a matched EL.
@@ -84,6 +91,11 @@ this is a reproducible ETSI-based contract, not a certified-player comparison.
 
 ## Execution
 
+EL packets enter the existing bounded queue and are decoded when pairing needs
+them or at drain. An already buffered exact-PTS picture is returned before
+submitting future packets. Decoder references, completion fences and queue limits
+are unchanged.
+
 Reconstruction stays on the GPU. Pooled FP32 planes retain exact integer results
 for the separable EL filter, reconstructed chroma and output chroma. Luma
 reconstruction is fused with final sampling. L5-masked rows omit reconstruction
@@ -105,6 +117,12 @@ and the target orientation. Already reconstructed codes bypass ordinary colour
 conversion. Resized outputs include spatial resampling and are not labelled
 bit-identical to an unscaled source. The full-raster 4K reference path is unchanged.
 
+For scaled Profile 5 on GPUs supporting fragment quad exchange, the final
+FP32 scaling pass packs the carrier directly. Horizontal neighbours exchange
+their filtered values without materializing another 4K FP32 image. The filter,
+quantization and metadata are unchanged. Other profiles and unsupported GPUs
+retain the materialized transport path.
+
 The independent test-only integer oracle covers signed arithmetic, polynomial
 pivots, MMR orders, NLQ and spatial filters. GPU tests compare logical codes and
 complete carrier bytes. SDR/PQ overlay tests check the movie region outside the
@@ -113,3 +131,24 @@ declared footprint. Unsupported inputs fail explicitly.
 Exactness is relative to this documented contract. It does not establish Dolby
 certification or equality to a certified player's physical HDMI output.
 Hardware throughput requires separate measurement.
+
+The renderer selects exact paired-row reconstruction in the matched library.
+Identity mappings without a residual can combine reconstruction, integer chroma
+filtering and transport in one pass on GPUs supporting fragment quad operations.
+Each aligned 2x2 fragment quad shares the overlapping integer chroma taps for
+both row phases. Odd destination rows, other mappings and unsupported GPUs
+retain the general integer path. Filters, rounding and outgoing metadata do not
+change; no extra decode or presentation queue is introduced.
+The fused UNORM unpack returns the same integer codes for every supported
+8/16-bit storage word, including words with nonzero ignored low bits.
+Identity taps accumulate before depth widening: the absolute eight-tap bound
+is 6,334,416, below2^23. FP32 represents these integer sums exactly; the original
+signed rounding is preserved by power-of-two division and floor.
+
+Profile 5 remains in its decoded IPT-PQ-C2 domain through reconstruction and
+transport. Master uses integer reconstruction and the exact chroma filter,
+with no selectable quality variant. Reference may use FP32 reconstruction and
+a compact five-tap chroma filter on supported left-sited 10-bit inputs. Its
+mapped chroma grid uses RG UNORM16; metadata and tunnel packing are shared with
+Master. Unsupported Reference inputs retain the existing YCbCr path. Other
+profiles and conversion circuits do not select this Profile 5 strategy.

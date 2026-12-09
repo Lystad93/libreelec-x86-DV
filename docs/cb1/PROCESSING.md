@@ -3,20 +3,20 @@
 CB1 reconstructs source images, applies the selected processing mode and prepares
 output metadata. Kodi retains decoding, audio, subtitles and playback timing.
 
-Native HDR10/HLG/SDR and [stereoscopic 3D](3D.md) remain outside CB1 conversion.
-See [hardware support](HARDWARE.md) for integrated and experimental dedicated GPUs.
+Native HDR10/HLG/SDR and [stereoscopic 3D](3D.md) remain outside CB1 conversion. Eligible SDR sources can optionally use the new SDR-to-HDR10 or SDR-to-Dolby-Vision expansion circuits. [SDR default playback](PLAYBACK.md#sdr-default-playback).
+See [hardware support](HARDWARE.md) for supported integrated and dedicated GPUs.
 
-## Standard and Master Reference
+## Reference and Master Reference
 
 Both modes reconstruct the Dolby Vision source, including the applicable matched
 FEL, and send TV-Led Dolby Vision with the source display-management metadata.
 
-| Mode | Reconstruction | Fast | TV profile |
-| --- | --- | --- | --- |
-| Dolby Vision Standard | Performance-oriented reconstruction and cheaper chroma interpolation | Always On | Not required |
-| Dolby Vision Master Reference | Source-domain reference arithmetic and dedicated FEL filters | Always Off | Not required |
+| Mode | Reconstruction | TV profile |
+| --- | --- | --- |
+| Dolby Vision Reference | Fixed performance-oriented reconstruction and input-chroma interpolation | Not required |
+| Dolby Vision Master Reference | Exact source-domain reference arithmetic and dedicated FEL filters | Not required |
 
-Standard accepts very small image differences for substantially higher rendering
+Reference accepts very small image differences for substantially higher rendering
 performance. Master Reference aims for bit-perfect playback within its admitted
 source/output contract. It does not establish equality to a certified player's
 physical HDMI output. Resizing is a spatial operation, not an identity transform.
@@ -26,23 +26,28 @@ every profile is accepted by every rendering mode. Unsupported Master inputs use
 the existing output-selection fallback; they are not silently reconstructed by
 the reference algorithm.
 
-The source-tree focus is [Master Reference](../../CB1/docs/MASTER-REFERENCE.md).
+The source-tree focus is [Master Reference](https://github.com/CroqueMr/CB1/blob/10b8a83944be871e8973dbcaf7f8b93a69e3d4bb/docs/MASTER-REFERENCE.md).
+Expert settings select YCbCr or IPT-PQc2 Master output. This changes the payload
+inside the RGB8 Dolby Vision tunnel, not the HDMI container. Profile 5 uses the
+shared direct IPT path in both Master variants.
 
 ## Metadata use
 
-| Metadata | Standard / Master | HDR10 Basic | HDR10 Expert | Adaptive |
+| Metadata | Reference / Master | HDR10 Rendering | LLDV Reference – HDR10 Output | Adaptive |
 | --- | --- | --- | --- | --- |
 | RPU mapping / residual | Reconstruct source | Reconstruct source | Reconstruct source | Reconstruct source |
 | L1 scene min/max/average | Forward to TV | Scene guidance | Scene guidance | Expansion strength and output scene descriptors |
-| L3 offsets | Forward to TV | No Expert trim pass | Apply once with valid L1 | Apply once before curve construction |
+| L3 offsets | Forward to TV | No creative trim pass | Retained, not executed | Apply once before curve construction |
 | L2 CM2.9 trims | Forward to TV | Not applied | Compatible creative controls | Guide added light and color restraint |
 | L5 active area | Preserve picture/borders | Preserve picture/borders | Preserve picture/borders | Exclude borders from expansion/analysis |
 | L6 mastering / light levels | Forward when applicable | Source reference / HDR10 signaling | Static fallback / signaling | Source descriptors |
-| L8 CM4 trims | Forward to TV | Not applied | Compatible HDR controls | Target responses and color restraint |
-| L9 / L10 | Forward when applicable | No creative anchor selection | Resolve gamut / target anchors | Resolve compatible creative anchors |
+| L8 CM4 trims | Forward to TV | Not applied | Retained; available L2 compatibility only | Target responses and color restraint |
+| L9 / L10 | Forward when applicable | No creative anchor selection | Source mastering gamut; no full L8 render | Resolve compatible creative anchors |
 
 Visible menus and subtitles use full-raster output L5 signaling so the TV does
 not hide them in the black bars. This does not expand the source picture.
+Dolby Vision metadata without L5 is sent without L5, as the TV's own player
+receives it; only borders added by the player's own placement are signaled.
 
 ## Units
 
@@ -55,9 +60,9 @@ scene luminance = E(L1_code / 4095)
 `M` is the source mastering/reference maximum. `T` is the configured display
 peak. Neither is a direct measurement of the current scene or the physical TV.
 
-## Dolby Vision to HDR10 Basic
+## Dolby Vision to HDR10 Rendering
 
-Basic uses source mastering information and valid scene statistics. It reconstructs
+HDR10 Rendering uses source mastering information and valid scene statistics. It reconstructs
 the Dolby Vision image, applies scene-guided spline tone mapping and perceptual
 gamut mapping, then encodes BT.2020/PQ HDR10.
 
@@ -69,37 +74,31 @@ gamut mapping, then encodes BT.2020/PQ HDR10.
 Dynamic Dolby Vision metadata cannot be transported as dynamic metadata in a
 standard HDR10 signal. Its contribution must be reflected in pixels before output.
 
-## Dolby Vision to HDR10 Expert
+## Dolby Vision to LLDV Reference – HDR10 Output
 
-Expert maps to `T` and the configured gamut. P3-D65 is the default. Disable the
-TV's dynamic tone mapping for this mode to avoid a second dynamic mapper.
+LLDV Reference – HDR10 Output maps to its separately configured display peak `T`,
+black floor and gamut. Enter the peak manually and choose an OLED/LCD/projector
+black preset or a custom black level. Presets are estimates, not measurements.
+P3-D65 is the default gamut. Disable the TV's dynamic tone mapping for this mode
+to avoid a second dynamic mapper.
 
-Effective scene statistics include L3 once:
+Valid raw L1 maximum/average guide the explicit PQ-domain curve. L3 offsets are
+not added in this runtime. L1 minimum is descriptive, not a physical display-black
+measurement. Missing or unusable L1 uses valid static descriptors from this frame;
+corrupt or contradictory metadata remains guarded.
 
-```text
-effective_L1 = round(L1 + (L3 - 2048) * 4095 / 2048)
-```
+The native ST2094-10 curve compresses scenes above the target; the native clip
+curve avoids inverse expansion otherwise. Both use the configured black floor
+and display peak. Compatible L2 primary controls shape the tone LUT with protected
+black/peak endpoints, rather than a linear RGB offset. Chroma processing is bounded
+in the target gamut. L8-only sources do not receive a full CM4 creative render;
+L8 spatial and secondary controls remain unexecuted.
 
-Compatible creative anchors are selected in their target domain and interpolated
-by PQ distance. L2 and L8 are not stacked as two separate creative grades.
-
-| Controls | Expert processing |
-| --- | --- |
-| Slope / offset / power | Decode and apply compatible primary controls |
-| Chroma / saturation | Apply the compatible HDR color operation |
-| CM4 midtone / clipping | Apply the decoded luminance controls |
-| CM4 six-color saturation / hue | Preserve but do not execute SDR-only commands in HDR10 Expert |
-| Spatial detail | Use the existing detail path when peak compression is active |
-
-Missing or unusable L1 uses valid static source descriptors without leaving
-Expert or retaining the previous scene's statistics. Unknown extra L8 targets
-do not discard other usable anchors. Corrupt or contradictory metadata remains
-guarded.
-
-The creative output performs tone mapping once. Final gamut conversion and PQ
-encoding do not add another scene tone map. BT.2020 out-of-volume colors are
-limited even when no creative anchor is available. A higher configured peak does
-not by itself multiply the whole film to that brightness.
+Mapping is applied once. The final BT.2020/PQ output and scaling do not add a
+second scene tone map. Output HDR10 metadata describes the virtual rendering
+target; unknown MaxCLL/MaxFALL remain zero rather than invented measurements.
+A target above the source mastering peak does not automatically brighten the
+whole film to that target.
 
 ## Adaptive HDR Mapping from Dolby Vision
 
@@ -181,31 +180,63 @@ is not a promise of bit-identical HDR10 storage.
 
 AI L1/L3 guide the shared expansion executor. There are no authored L2/L8
 anchors, so retention is neutral and trim-derived color restraint is absent.
-The currently wired AI policy uses a cubic curve without the authored-DV
-midtone term:
+RC3 uses the same scene-guided expansion logic as authored-Dolby Vision Adaptive,
+including its bounded midtone term, with neutral trim retention and no invented
+creative anchors. Shadows at or below 10 nits stay protected. Expansion depends
+on scene guidance and display headroom, not just whether the display peak exceeds
+the source mastering maximum.
 
-```text
-extra(u) = S * max(T-M, 0) * u^3
-```
-
-The GPU interpolates the curve's 257 knots. Shadows at or below 10 nits stay
-protected; `T<=M` selects identity. Output L1 is measured after processing and
-L3 is not applied twice. A missing mastering maximum uses a conservative
-internal bound, not a fabricated mastering claim.
+Output L1 follows the applied scene curve, while measured output statistics
+validate the bounds; L3 is not applied twice. Unknown
+mastering remains unknown; a conservative internal envelope is not exposed as
+a fabricated mastering claim.
 
 Reference AI and Adaptive AI therefore share the model, but do not apply the
 same pixel treatment. No claim of equivalence to authored Dolby Vision is made.
 
+## HDR10+ to Dolby Vision
+
+This mode preserves the decoded picture and uses the existing Reference output.
+For a complete single-window source, MaxSCL supplies the scene peak and the
+weighted percentile distribution plus AverageMaxRGB estimate mean PQ. Known mastering
+minimum is preserved separately; content minimum defaults to zero.
+
+Complete source statistics avoid GPU image analysis. Incomplete statistics use
+bounded estimates, with source-translated and estimated values kept separate. Scene descriptions are committed only with
+their matching presented picture. Invalid or missing metadata after activation
+keeps native fallback until a source or mode reset, avoiding repeated switching.
+
+HDR10+ target curves, saturation operations and multiple spatial windows are not
+universally translated to Dolby Vision. The explicit HDR10+ Native choice keeps authored metadata. Kodi default uses ordinary HDR10 playback.
+
 ## Performance controls and output
 
-Fast changes input-chroma interpolation where supported. Async prepares at most
-one future picture. Neither changes native Kodi/fallback playback scheduling.
-Master uses dedicated FEL filters; other applicable modes retain VAAPI/Nearest
-selection. [Settings](PLAYBACK.md).
+Each circuit owns its input-chroma recipe. Async prepares at most one future
+picture without changing native Kodi/fallback playback scheduling.
+Master keeps its Reference GPU FEL filters. From RC3, other applicable modes
+select VAAPI, Bilinear (GPU) or Reference (GPU).
+[Compare FEL upscalers](FEL-UPSCALING.md), including the Nearest neighbour method removed
+in RC3. [Settings](PLAYBACK.md).
 
 Dolby Vision uses an RGB8 byte tunnel carrying higher-precision video and
 metadata, not ordinary 8-bit SDR. HDR10 conversion requires a driver-validated
 10-bit-or-higher output. [Hardware](HARDWARE.md).
 
 Full source equations and execution details are in
-[CB1 algorithms](../../CB1/docs/ALGORITHMS.md).
+[CB1 algorithms](https://github.com/CroqueMr/CB1/blob/10b8a83944be871e8973dbcaf7f8b93a69e3d4bb/docs/ALGORITHMS.md).
+
+
+## SDR and original HLG routing
+
+SDR reuses the advanced policy RGB prepare/resolve/commit owner and its source
+leases, picture identity, FEL reconstruction, spatial fitting and cancellation.
+OutputRoute::SDR is appended; existing selectors and circuits retain their IDs.
+SDR policy mode 7 is reported as telemetry policy 8 because telemetry 7 already
+identifies HDR10+ Rendering. Committed SDR carries flag 32 and reports `sdr`;
+processing metadata stays distinct from transmitted metadata, which is empty.
+
+Original HLG offers native playback, Dolby Vision Rendering and SDR conversion. [HLG engine contracts](https://github.com/CroqueMr/CB1/blob/10b8a83944be871e8973dbcaf7f8b93a69e3d4bb/docs/SDR-HLG.md)
+The source preference is independent of HDR10/HDR10+ and Dolby Vision. Source
+classification gives Dolby Vision configuration/RPU priority over HLG transfer,
+so P8.4/P10.4 cannot enter plain-HLG analysis. Layer imports retain original HLG
+transfer until engine reference normalization; they are never relabeled PQ.

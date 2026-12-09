@@ -1,8 +1,22 @@
 # Playback diagnostics
 
-Supplemental diagnostics are enabled in `kodi.log` without global debug logging.
-`DVBRIDGE_DIAGNOSTICS=0` disables the supplement for developer builds. No upload is
-performed. The supplement does not change playback admission, retries or timeouts.
+Set **CB1 log detail** under **Settings → System → Logging** at Standard level or
+higher. **Enhanced** is the default and keeps the existing CB1 diagnostics.
+**Normal** keeps warnings, errors, output selections, fallbacks and key playback
+events, while reducing renderer counters, periodic health reports and other
+diagnostic detail. The setting takes effect immediately and is independent of
+Kodi's debug and component logging settings.
+
+`DVBRIDGE_DIAGNOSTICS=0` disables the supplement for developer builds.
+
+To investigate playback stutter when an overlay opens, select **Enhanced** and
+enable Kodi's **Enable debug logging** under **Settings → System → Logging**.
+The `CB1 overlay` summary reports the first and slowest calls for Player Info
+refresh and GUI draw, plus peak times for composition, presentation, DRM
+submission and fence polling. These are wall-clock call durations. The
+`CB1 render buffer timeout` line reports the wait time, the last published
+render buffer counts and the playback counters. `opened_ms` and `now_ms`
+use the same monotonic clock. Disable debug logging after reproducing the issue.
 
 For an issue, attach `kodi.log` with the build version, exact CPU/GPU, display,
 HDMI connection chain, source format and selected mode. For 3D, include the source
@@ -31,8 +45,19 @@ NVIDIA signal diagnostics include the accepted vendor InfoFrame blob and
 dithering state. These are cached accepted properties, not HDMI measurements.
 The framebuffer format can be RGB8 for the DV tunnel or half-float for HDR10;
 framebuffer precision does not establish wire depth. NVIDIA wire depth remains
-driver-selected unless independently measured. No total-GPU or NVDEC percentage
+queried from the accepted per-head driver state where available, not measured
+on the HDMI cable. No total-GPU or NVDEC percentage
 is substituted for an unavailable per-client rendering counter.
+
+For AMD output-format investigations, run `pastekodi -c` during steady playback,
+not after stopping. Its `amdgpu_current_stream` entries report the selected DC
+stream's pixel encoding, component depth (`bpc=0` means unknown), colorspace,
+range and signal type from a single locked snapshot. The accompanying DRM state
+identifies the active CRTC and connector. An inactive CRTC returns a read error;
+missing debugfs or an unavailable snapshot is not evidence for RGB or YCbCr.
+These values describe the driver's selected stream, not a measurement of HDMI
+wire packing, actual InfoFrame transmission or TV processing. Compare HDR10+
+and HDR10 at the same resolution and refresh rate, with the same overlay.
 
 The kernel collector reports open/read errors, overruns, relevant-message counts
 and whether the retained cursor was drained. `requested_from_boot_us` is the

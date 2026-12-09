@@ -1,34 +1,37 @@
 {
   "Release": {
-    "version": "DV-R1.0.0 Beta5",
-    "tag": "R1.0.0-Beta5",
-    "image": "LibreELEC-Generic.x86_64-13.0-DV-R1.0.0-Beta5"
+    "version": "CB1-R2.0.0",
+    "tag": "R2.0.0",
+    "image": "LibreELEC-x86_64-13.0-CB1-R2.0.0"
   },
   "LibreELEC": {
-    "version": "13.0-devel",
-    "revision": "3de4708704041ead8ae1531092efb7ea5da9d355",
+    "version": "13 Beta 1 (12.95.1)",
+    "revision": "3a98afddff5b38120e34487da8851558425b06cf",
     "modified": true
   },
   "Kodi": {
-    "version": "22.0 RC1",
-    "revision": "28ea2eac1eb7af8fdcbd2672d933ce87f594be79",
-    "modified": true
+    "version": "22.0 RC2",
+    "revision": "d686683a55d50e576dd282f53fb2bf9914931b38",
+    "modified": true,
+    "source_revision": "15a6f814d667a5d8a0bd60dc9d8dc4aaf3d14a86"
   },
   "Linux": {
-    "version": "7.2.6",
+    "version": "7.4-rc4",
     "modified": true
   },
   "FFmpeg": {
-    "version": "9.0",
-    "modified": true
+    "version": "9.0.2",
+    "modified": true,
+    "source_revision": "7b8d24a65caa80c0084b00b56d5a12ed6ef6bbb3"
   },
   "libplacebo": {
-    "version": "7.372.0",
-    "revision": "e2972fdd09adacd383656738d7d280f0cd84a761",
-    "modified": true
+    "version": "7.387.0",
+    "revision": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
+    "modified": true,
+    "source_revision": "5f00846ac146d6afd8dd024ca070230994913e89"
   },
   "Mesa": {
-    "version": "26.2.3",
+    "version": "26.3.0",
     "modified": false
   },
   "Intel Media Driver": {
@@ -40,26 +43,43 @@
     "modified": false
   },
   "CB1": {
-    "version": "0.3",
-    "revision": "R1.0.0-Beta5:CB1/",
+    "version": "2.0",
+    "revision": "5c8414969b9ba46a0a528d80e154d89eebba6119",
     "base_revision": "b852bd0b5e4c1422e0aa5e005520bca765dcb00a",
-    "modified": true
+    "modified": true,
+    "historical_revision": "R1.0.0-RC4-Preview:CB1/"
   },
   "LibreELEC Settings": {
-    "revision": "9cf5f9868c48878a31ee9f97d290af889dd1c879",
-    "modified": false
+    "revision": "26763411b04649d11df0f6c3f05d8c3b8546f05f",
+    "modified": true,
+    "upstream_revision": "43b834fa64cb4901c86c96275b417e728d34dda7",
+    "activation": "secure updater"
   },
   "NVIDIA": {
-    "version": "615.78.08",
+    "version": "620.73.04",
+    "modified": true
+  },
+  "NVIDIA R580": {
+    "version": "580.196.07",
+    "modified": true
+  },
+  "NVIDIA EGL-GBM": {
+    "version": "1.1.4",
+    "library_abi_version": "1.1.3",
     "modified": true
   },
   "NVIDIA Open Kernel Modules": {
-    "version": "615.78.08",
-    "revision": "1a82fbfda8f321b056eb3568850f9316c5e465c5",
+    "version": "620.73.04",
+    "revision": "a4b95f6a2db0bba10ccaccef79190a3c18dcf14a",
     "modified": true
   },
   "NVIDIA VAAPI Driver": {
     "revision": "443050726fdb30888a2ced1cea1c5d036ea3b15c",
     "modified": false
+  },
+  "libbluray": {
+    "version": "1.5.1",
+    "modified": true,
+    "source_revision": "3ecc836cc69cf9358e34fb516984ecc6fc4e8975"
   }
 }

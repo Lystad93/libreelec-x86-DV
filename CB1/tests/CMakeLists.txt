@@ -1,6 +1,20 @@
-foreach(name frame_geometry task3_native metadata_transport overlay_metadata cm4_bounds presentation_transaction
-             placebo_mapping gles_pack gles_reshape render_lifecycle fel_queue dmabuf_layout metadata_bounds
-             policy candidate_identity metadata_eligibility hdr10_ai_contract hdr10_ai_wire_order creative_mapping creative_descriptors creative_cm4 dvbridge_cache_key shader_cache dmabuf_identity)
+add_executable(trim_contract trim_contract.c)
+foreach(name hdr10plus hdr10plus_curve dv_hdr10plus hdr10plus_analysis hdr10plus_dovi cmv40 hdr10_expert_plan hdr10_expert_continuity hdr10_expert_composition player_led_pack)
+  add_executable(${name} ${name}.c)
+  target_link_libraries(${name} PRIVATE dvbridge_core)
+  add_test(NAME ${name} COMMAND ${name})
+endforeach()
+target_link_options(hdr10plus_analysis PRIVATE "-Wl,--wrap=glClientWaitSync")
+target_link_options(player_led_pack PRIVATE "-Wl,--wrap=glDispatchCompute")
+set_tests_properties(hdr10plus_analysis PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless;ASAN_OPTIONS=detect_leaks=1;UBSAN_OPTIONS=halt_on_error=1")
+target_include_directories(trim_contract PRIVATE "${DVBRIDGE_SOURCE_DIR}")
+target_link_libraries(trim_contract PRIVATE m)
+add_test(NAME trim_contract COMMAND trim_contract)
+
+foreach(name player_led_cpu master_spatial_storage source_chroma frame_geometry task3_native metadata_transport overlay_metadata cm4_bounds presentation_transaction
+             placebo_mapping gles_pack gles_reshape render_lifecycle fel_queue fel_continuous_cra fel_source_time dmabuf_layout metadata_bounds
+             policy candidate_identity metadata_eligibility hdr10_ai_contract hdr10_ai_wire_order creative_mapping creative_descriptors creative_cm4 shader_cache dmabuf_identity profile5_direct master_ipt)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
   if(name STREQUAL "gles_pack" OR name STREQUAL "render_lifecycle")
@@ -10,13 +24,89 @@ foreach(name frame_geometry task3_native metadata_transport overlay_metadata cm4
     add_test(NAME ${name} COMMAND ${name})
   endif()
 endforeach()
+set_tests_properties(player_led_cpu master_spatial_storage fel_continuous_cra PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(gui_quad gui_quad.c)
+add_executable(gui_retry gui_retry.c)
+target_link_libraries(gui_retry PRIVATE dvbridge_core)
+add_test(NAME gui_retry COMMAND gui_retry)
+add_test(NAME gui_retry_processing COMMAND gui_retry processing)
+add_test(NAME gui_retry_both COMMAND gui_retry both)
+add_test(NAME gui_retry_movie COMMAND gui_retry movie)
+add_executable(gui_admission gui_admission.c)
+target_link_libraries(gui_admission PRIVATE dvbridge_core)
+add_test(NAME gui_admission COMMAND gui_admission)
+set_tests_properties(gui_admission PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(fel_terminal fel_terminal.c)
+target_link_libraries(fel_terminal PRIVATE dvbridge_core)
+target_link_options(fel_terminal PRIVATE -Wl,--wrap=av_parser_parse2)
+add_test(NAME fel_terminal COMMAND fel_terminal)
+target_link_libraries(gui_quad PRIVATE dvbridge_core)
+add_test(NAME gui_quad COMMAND gui_quad)
+add_test(NAME gui_quad_stress COMMAND gui_quad stress)
+add_test(NAME gui_quad_black COMMAND gui_quad black)
+add_test(NAME gui_quad_standard COMMAND gui_quad stress standard)
+add_test(NAME gui_quad_rgb COMMAND gui_quad stress rgb)
+add_test(NAME gui_quad_standard_black COMMAND gui_quad black standard)
+add_test(NAME gui_quad_rgb_black COMMAND gui_quad black rgb)
+set_tests_properties(gui_quad gui_quad_stress gui_quad_black gui_quad_standard gui_quad_rgb
+    gui_quad_standard_black gui_quad_rgb_black PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(fel_filter_images fel_filter_images.c)
+add_executable(fel_shader_filters fel_shader_filters.c)
+target_link_libraries(fel_shader_filters PRIVATE dvbridge_core)
+add_test(NAME fel_shader_filters COMMAND fel_shader_filters)
+foreach(dimensions "1920;1080" "2560;1440" "1280;720")
+  list(GET dimensions 0 width)
+  list(GET dimensions 1 height)
+  add_test(NAME gles_pack_${width}_${height} COMMAND gles_pack
+    "${DVBRIDGE_SOURCE_DIR}/pack_gles300.vert" "${DVBRIDGE_SOURCE_DIR}/pack_gles300.frag"
+    ${width} ${height})
+endforeach()
 add_executable(native_fidelity native_fidelity.c)
 target_link_libraries(native_fidelity PRIVATE dvbridge_core)
 add_executable(master_reference master_reference.c)
+add_executable(master_ipt_gpu master_ipt_gpu.c)
+target_link_libraries(master_ipt_gpu PRIVATE dvbridge_core ${CMAKE_DL_LIBS})
+foreach(matrix 0 1 2)
+  add_test(NAME master_ipt_gpu_${matrix} COMMAND master_ipt_gpu ${matrix})
+endforeach()
+add_executable(profile5_images profile5_images.c)
+add_executable(profile5_standard profile5_standard.c)
+target_link_libraries(profile5_standard PRIVATE dvbridge_core)
+add_test(NAME profile5_standard COMMAND profile5_standard)
+target_link_libraries(profile5_images PRIVATE dvbridge_core)
+target_compile_definitions(profile5_images PRIVATE CB1_TEST_MASTER_IPT=1)
+add_test(NAME profile5_images COMMAND profile5_images)
+add_executable(resolution_contract resolution_contract.c)
+target_link_libraries(resolution_contract PRIVATE dvbridge_core)
+foreach(mode standard hdr10 adaptive ai)
+  add_test(NAME resolution_${mode} COMMAND resolution_contract --case ${mode})
+  add_test(NAME resolution_${mode}_cropped COMMAND "${CMAKE_COMMAND}" -E env
+    CB1_TEST_CROPPED=1 "$<TARGET_FILE:resolution_contract>" --case ${mode})
+  add_test(NAME resolution_${mode}_noquad COMMAND "${CMAKE_COMMAND}" -E env
+    CB1_TEST_CROPPED=1 CB1_TEST_NO_QUAD=1 "$<TARGET_FILE:resolution_contract>" --case ${mode})
+  set_tests_properties(resolution_${mode} resolution_${mode}_cropped resolution_${mode}_noquad
+    PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+foreach(placement PLACED FULL1080 FLIP OVERLAY_PQ)
+  add_test(NAME resolution_standard_${placement} COMMAND "${CMAKE_COMMAND}" -E env
+    CB1_TEST_${placement}=1 "$<TARGET_FILE:resolution_contract>" --case standard)
+  set_tests_properties(resolution_standard_${placement} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+foreach(mode adaptive ai)
+  add_test(NAME resolution_${mode}_ceiling COMMAND "${CMAKE_COMMAND}" -E env
+    CB1_TEST_CEILING=1 "$<TARGET_FILE:resolution_contract>" --case ${mode})
+endforeach()
+add_test(NAME resolution_adaptive_flipped COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_CROPPED=1 CB1_TEST_FLIP=1 "$<TARGET_FILE:resolution_contract>" --case adaptive)
+add_test(NAME resolution_adaptive_recovery_retirement COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_RECOVERY=1 "$<TARGET_FILE:resolution_contract>" --case adaptive)
+add_test(NAME resolution_adaptive_no_clone COMMAND "${CMAKE_COMMAND}" -E env
+  CB1_TEST_CLONE=1 "$<TARGET_FILE:resolution_contract>" --case adaptive)
+set_tests_properties(resolution_adaptive_no_clone PROPERTIES SKIP_RETURN_CODE 77)
 target_link_libraries(master_reference PRIVATE dvbridge_core)
 target_link_options(master_reference PRIVATE -Wl,--wrap=pl_render_image_cb1_active_rows)
 add_test(NAME master_reference_active_rows COMMAND master_reference --case rows --implementation master)
+add_test(NAME master_reference_paired_rows COMMAND master_reference --case paired --implementation master)
 foreach(mode current capabilities spatial reconstruction transport lifecycle resolutions placement)
   if(mode STREQUAL "current")
     set(master_test master_current_stages)
@@ -37,12 +127,34 @@ set_tests_properties(fel_vpp PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "EGL_PLA
 if(CB1_ENABLE_HDR10_AI)
   target_compile_definitions(hdr10_ai_contract PRIVATE CB1_EXPECT_HDR10_AI=1)
 endif()
-foreach(name adaptive_variants enhanced_metadata enhanced_dv_lifecycle enhanced_dv_capability renderer_capabilities creative_dv enhanced_pixel_plan enhanced_ai_plan enhanced_pixel_source enhanced_pixel_images enhanced_pixel_lifecycle scaled_adaptive)
+foreach(name adaptive_variants enhanced_metadata enhanced_dv_lifecycle enhanced_dv_capability renderer_capabilities render_state l2_trims creative_dv enhanced_pixel_plan enhanced_ai_plan enhanced_pixel_source enhanced_pixel_images enhanced_pixel_lifecycle p5_adaptive_images scaled_adaptive)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
   add_test(NAME ${name} COMMAND ${name})
 endforeach()
+add_executable(native_spatial native_spatial.c)
+target_link_libraries(native_spatial PRIVATE dvbridge_core)
+add_test(NAME native_spatial COMMAND native_spatial)
+add_executable(target_render target_render.c)
+target_link_libraries(target_render PRIVATE dvbridge_core)
+add_test(NAME target_render COMMAND target_render)
+set_tests_properties(target_render PROPERTIES ENVIRONMENT
+  "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+foreach(mode standard basic expert basic_rgb expert_rgb adaptive ai ai_adaptive)
+  add_test(NAME target_${mode} COMMAND target_render --case ${mode})
+  set_tests_properties(target_${mode} PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+    "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+endforeach()
+
+foreach(mode basic_rgb expert_rgb)
+  add_test(NAME target_${mode}_crop COMMAND target_render --case ${mode} --crop)
+  set_tests_properties(target_${mode}_crop PROPERTIES ENVIRONMENT
+    "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless")
+endforeach()
+
 add_executable(enhanced_dv_records enhanced_dv_records.c)
+add_test(NAME fel_adaptive_transfer COMMAND p5_adaptive_images --fel)
+add_test(NAME placed_adaptive_transfer COMMAND p5_adaptive_images --placed)
 add_test(NAME scaled_adaptive_domain COMMAND scaled_adaptive domain)
 add_test(NAME scaled_adaptive_recovery_area COMMAND scaled_adaptive area)
 target_link_libraries(enhanced_dv_records PRIVATE dvbridge_core)
@@ -56,12 +168,22 @@ foreach(target 0 1 2 3 4 5 6)
 endforeach()
 set_tests_properties(enhanced_dv_capability PROPERTIES SKIP_RETURN_CODE 77)
 target_compile_options(gles_pack PRIVATE -ffp-contract=off)
-foreach(name reference_expert hdr10_expert_peak reference_images reference_transfer reference_source reference_scaler reference_scaled_output reference_sampler enhanced_dv_images enhanced_dv_analysis creative_images)
+foreach(name reference_expert expert_black_floor expert_chroma hdr10_expert_peak expert_neutral_start expert_matrix reference_images reference_transfer reference_source reference_scaler reference_scaled_output reference_sampler enhanced_dv_images enhanced_dv_analysis creative_images)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
 endforeach()
 add_test(NAME reference_expert COMMAND reference_expert)
+add_test(NAME expert_black_floor COMMAND expert_black_floor)
+add_test(NAME expert_chroma COMMAND expert_chroma)
 add_test(NAME hdr10_expert_peak COMMAND hdr10_expert_peak)
+add_test(NAME expert_neutral_start COMMAND expert_neutral_start)
+add_test(NAME expert_matrix COMMAND expert_matrix)
+add_test(NAME expert_matrix_above_master COMMAND expert_matrix 2500 2 1000)
+foreach(peak 600 1000 2000 4000 10000)
+  foreach(gamut 1 2)
+    add_test(NAME expert_matrix_${peak}_${gamut} COMMAND expert_matrix ${peak} ${gamut})
+  endforeach()
+endforeach()
 add_executable(expert_robustness expert_robustness.c)
 target_link_libraries(expert_robustness PRIVATE dvbridge_core)
 foreach(mode missing invalid zero l3 targets domain images)
@@ -70,15 +192,18 @@ endforeach()
 add_test(NAME creative_images COMMAND creative_images)
 add_executable(creative_cm4_images creative_cm4_images.c)
 target_link_libraries(creative_cm4_images PRIVATE dvbridge_core)
-target_link_options(creative_cm4_images PRIVATE -Wl,--wrap=pl_renderer_create -Wl,--wrap=pl_shader_color_map
-  -Wl,--wrap=pl_shader_extract_features -Wl,--wrap=pl_render_image -Wl,--wrap=pl_dispatch_finish)
+target_link_options(creative_cm4_images PRIVATE -Wl,--wrap=pl_shader_color_map)
 add_test(NAME cm4_effective_hook_domain COMMAND creative_cm4_images --domain)
-add_test(NAME cm4_spatial_gpu_reference COMMAND creative_cm4_images --spatial)
+add_test(NAME expert_cm4_compatibility COMMAND creative_cm4_images --compat)
 add_test(NAME reference_transfer COMMAND reference_transfer)
 target_link_libraries(reference_sampler PRIVATE ${CMAKE_DL_LIBS})
 add_test(NAME reference_sampler COMMAND reference_sampler)
-target_link_options(fel_queue PRIVATE -Wl,--wrap=avcodec_open2 -Wl,--wrap=avcodec_send_packet
-                                     -Wl,--wrap=avcodec_receive_frame -Wl,--wrap=avcodec_flush_buffers)
+foreach(target fel_queue fel_source_time)
+target_link_options(${target} PRIVATE -Wl,--wrap=avcodec_open2 -Wl,--wrap=avcodec_send_packet
+                                     -Wl,--wrap=avcodec_receive_frame -Wl,--wrap=avcodec_flush_buffers
+                                     -Wl,--wrap=avcodec_get_hw_frames_parameters -Wl,--wrap=av_hwframe_ctx_init)
+set_tests_properties(${target} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
 foreach(name task3_basic basic_policy basic_render frozen_reference)
   add_executable(${name} ${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
@@ -104,7 +229,10 @@ if(NOT EXISTS "${CB1_FFMPEG_SOURCE}/libavcodec/dovi_rpudec.c" OR
    NOT EXISTS "${CB1_FFMPEG_SOURCE}/config.h")
   message(FATAL_ERROR "CB1_FFMPEG_SOURCE must name configured matched producer sources")
 endif()
-add_executable(ffmpeg_metadata_layout ffmpeg_metadata_layout.c)
+# The included producer uses private FFmpeg helpers, not shared-library exports.
+add_executable(ffmpeg_metadata_layout ffmpeg_metadata_layout.c
+  "${CB1_FFMPEG_SOURCE}/libavcodec/dovi_rpu.c"
+  "${CB1_FFMPEG_SOURCE}/libavcodec/golomb.c")
 file(READ "${PROJECT_SOURCE_DIR}/config/dependencies.json" dependency_lock)
 foreach(path libavcodec/dovi_rpudec.c libavutil/dovi_meta.h)
   string(JSON expected_digest GET "${dependency_lock}" modified_sources "ffmpeg/${path}")
@@ -132,16 +260,11 @@ foreach(mode identity domain resolved inactive excluded representable objective 
 endforeach()
 add_test(NAME cm4_enhanced_fit_reference COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_scalar.py" "$<TARGET_FILE:creative_cm4>" --fit "$<TARGET_FILE:creative_enhanced_domain>")
-add_test(NAME cm4_spatial_numeric_reference COMMAND "${Python3_EXECUTABLE}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_images.py" "$<TARGET_FILE:creative_cm4_images>" --spatial-numeric --hdr-conversion-quality)
 add_test(NAME cm4_scalar_contract COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_scalar.py" "$<TARGET_FILE:creative_cm4>")
 add_test(NAME cm4_scalar_gpu_reference COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_scalar.py" "$<TARGET_FILE:creative_cm4_images>" --gpu)
-add_test(NAME cm4_complete_gpu_reference COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_images.py" "$<TARGET_FILE:creative_cm4_images>" --full)
-add_test(NAME cm4_complete_colour_reference COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_images.py" "$<TARGET_FILE:creative_cm4_images>" --full-colour --hdr-conversion-quality)
+add_test(NAME expert_cm4_colour_compatibility COMMAND creative_cm4_images --compat-colour)
 add_test(NAME cm4_oracle_reference COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_cm4_images.py" "$<TARGET_FILE:creative_cm4_images>")
 add_test(NAME creative_shader_reference COMMAND "${Python3_EXECUTABLE}"
@@ -157,11 +280,11 @@ add_test(NAME enhanced_dv_gpu_images COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_metadata_first_images.py" "$<TARGET_FILE:enhanced_dv_images>")
 set_tests_properties(enhanced_dv_gpu_images PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME reference_gpu_images COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_gpu_images.py" "$<TARGET_FILE:reference_images>" --hdr-conversion-quality)
+  "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_expert_contract.py" "$<TARGET_FILE:reference_images>")
 add_test(NAME reference_source_images COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_source_images.py" "$<TARGET_FILE:reference_source>")
 add_test(NAME reference_scaled_output COMMAND "${Python3_EXECUTABLE}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_scaled_output.py" "$<TARGET_FILE:reference_scaled_output>" --hdr-conversion-quality)
+    "${CMAKE_CURRENT_SOURCE_DIR}/reference/run_expert_contract.py" "$<TARGET_FILE:reference_scaled_output>" --scaled)
 add_test(NAME reference_contract COMMAND "${Python3_EXECUTABLE}" -m unittest discover
   -s "${CMAKE_CURRENT_SOURCE_DIR}/reference" -p "test_*.py" -v)
 add_test(NAME reference_fixed_vectors COMMAND "${Python3_EXECUTABLE}"
@@ -188,11 +311,14 @@ add_test(NAME extraction_matches_cumulative_tree COMMAND "${Python3_EXECUTABLE}"
   --cumulative "${CB1_CUMULATIVE_SOURCE}")
 add_test(NAME frozen_reference COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/freeze-reference.py"
   --binary "$<TARGET_FILE:frozen_reference>" --source-commit "${CB1_SOURCE_COMMIT}"
-  --probe-contract native-basic-v1 --reference "${CB1_REFERENCE}"
+  --probe-contract native-basic-v1 --reference "${CB1_REFERENCE}" --native-only
   --evidence-dir "${CMAKE_CURRENT_BINARY_DIR}/reference-evidence" --runs 3)
 get_property(engine_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${engine_tests} PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless;UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1;ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=1:print_summary=1")
+find_library(CB1_REFERENCE_LIBRARY NAMES placebo REQUIRED)
+set_property(TEST reference_scaled_output APPEND PROPERTY ENVIRONMENT
+  "CB1_REFERENCE_LIBRARY=${CB1_REFERENCE_LIBRARY}")
 if(CB1_ENABLE_HDR10_AI)
   set(CB1_L1L3_TEST_BUNDLE "" CACHE PATH "Private frozen test bundle")
   if(NOT EXISTS "${CB1_L1L3_BUNDLE_CONTRACT}/cb1_native_fixtures.h" OR
@@ -230,6 +356,7 @@ if(CB1_ENABLE_HDR10_AI)
     add_test(NAME hdr10_ai_gpu_${name} COMMAND hdr10_ai_${name})
   endforeach()
   target_link_options(hdr10_ai_spatial PRIVATE -Wl,--wrap=glReadPixels)
+  target_link_options(hdr10_ai_source PRIVATE -Wl,--wrap=pl_tex_recreate)
   add_test(NAME hdr10_ai_gpu_source_nocompact COMMAND "${CMAKE_COMMAND}" -E env
     CB1_TEST_NO_COMPACT=1 "$<TARGET_FILE:hdr10_ai_source>")
   pkg_check_modules(AIOracleScale REQUIRED IMPORTED_TARGET libswscale)
@@ -263,14 +390,34 @@ if(CB1_ENABLE_HDR10_AI)
   add_test(NAME hdr10_ai_enhanced_nodirect COMMAND "${CMAKE_COMMAND}" -E env
     CB1_TEST_NO_FETCH=1 "$<TARGET_FILE:hdr10_ai_enhanced>")
   add_test(NAME hdr10_ai_enhanced_live COMMAND hdr10_ai_enhanced "${CB1_L1L3_TEST_BUNDLE}")
+  add_test(NAME hdr10_ai_enhanced_retry COMMAND hdr10_ai_enhanced --retry-scratch)
+  set_tests_properties(hdr10_ai_enhanced_retry PROPERTIES SKIP_RETURN_CODE 77)
   add_executable(hdr10_ai_transport hdr10_ai_transport.c)
   target_link_libraries(hdr10_ai_transport PRIVATE dvbridge_core)
   add_test(NAME hdr10_ai_transport COMMAND hdr10_ai_transport)
   set_tests_properties(hdr10_ai_transport PROPERTIES SKIP_RETURN_CODE 77)
   set_tests_properties(hdr10_ai_gpu_extrema hdr10_ai_gpu_identity hdr10_ai_gpu_quantiles
-    hdr10_ai_gpu_statistics hdr10_ai_gpu_spatial hdr10_ai_gpu_source hdr10_ai_gpu_source_nocompact hdr10_ai_gpu_ingress hdr10_ai_live hdr10_ai_render hdr10_ai_enhanced metadata_hook_shape hdr10_ai_enhanced_nodirect hdr10_ai_enhanced_live hdr10_ai_transport PROPERTIES ENVIRONMENT
+    hdr10_ai_gpu_statistics hdr10_ai_gpu_spatial hdr10_ai_gpu_source hdr10_ai_gpu_source_nocompact hdr10_ai_gpu_ingress hdr10_ai_live hdr10_ai_render hdr10_ai_enhanced metadata_hook_shape hdr10_ai_enhanced_nodirect hdr10_ai_enhanced_live hdr10_ai_enhanced_retry hdr10_ai_transport PROPERTIES ENVIRONMENT
     "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless;ASAN_OPTIONS=detect_leaks=1;UBSAN_OPTIONS=halt_on_error=1")
   add_test(NAME hdr10_ai_malformed_bundle COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_hdr10_ai_bundles.py"
     --binary "$<TARGET_FILE:hdr10_ai_inference>" --bundle "${CB1_L1L3_TEST_BUNDLE}")
 endif()
+add_executable(sdr_render sdr_render.c)
+target_compile_options(sdr_render PRIVATE -UNDEBUG)
+target_link_libraries(sdr_render PRIVATE dvbridge_core)
+add_test(NAME sdr_render COMMAND sdr_render)
+set_tests_properties(sdr_render PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+if(CB1_ENABLE_HDR10_AI)
+add_executable(hlg_reference hlg_reference.c)
+target_link_libraries(hlg_reference PRIVATE dvbridge_core)
+add_test(NAME hlg_reference COMMAND hlg_reference "${CB1_L1L3_TEST_BUNDLE}")
+set_tests_properties(hlg_reference PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;EGL_PLATFORM=surfaceless")
+endif()
+
+enable_language(CXX)
+add_executable(placebo_header_cpp placebo_header_cpp.cpp)
+set_target_properties(placebo_header_cpp PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(placebo_header_cpp PRIVATE -Wmissing-field-initializers -Werror)
+target_link_libraries(placebo_header_cpp PRIVATE dvbridge_core)
+add_test(NAME placebo_header_cpp COMMAND placebo_header_cpp)

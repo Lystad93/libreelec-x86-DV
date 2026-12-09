@@ -1,11 +1,13 @@
 # Creative mapping integration
 
 Dependencies remain exactly those pinned in `config/dependencies.json`.
-No kernel, driver, display query, player UI, audio or scheduling patch is included.
+This page describes the creative-processing API, not the complete published RC3 driver,
+audio or player integration.
 
 ## Caller contract
 
-- Rebuild adapters: `DVBRIDGE_HDR10_POLICY_API` is 4 and `DVBRIDGE_DV_POLICY_API` is 6.
+- Rebuild adapters: `DVBRIDGE_HDR10_POLICY_API` is 4 and `DVBRIDGE_DV_POLICY_API` is 9.
+- DV READY may retain a source-sized intermediate. Resolve scales and packs it directly. RGB consumers call `dvbridge_render_dv_policy_rgb` to materialize and cache output-sized PQ without changing the metadata or presentation state.
   The embedded creative snapshot now includes CM4 targets and field-presence
   masks. These layouts are not binary compatible with earlier adapters.
 - Adaptive exposes one policy, without a preset field or Natural/Signature selector.
@@ -27,14 +29,17 @@ No kernel, driver, display query, player UI, audio or scheduling patch is includ
   Never report L8 controls as applied from these fields alone.
 - Check `min_pq_present` before using a target black level. Preset and manual
   targets have no qualified black-level value; zero is not a measurement.
-- Generation 3 reports the experimental dense LMS/PQ model and newly generated
-  L1/L5. Identity retains generation 2 and zero measured-statistics fields.
+- Generation 3 identifies reconstructed Adaptive output with generated L1/L5.
+  Identity retains generation 2 and zero measured-statistics fields.
   Read `pixel_algorithm`, `analysis_model` and `expansion_reason` from the
   matching committed snapshot. These are not physical display measurements.
 
 ## Processing scope
 
-HDR10 Expert uses the independent `cb1-cm4-v1` scalar/spatial operator.
+LLDV Reference – HDR10 Output uses an explicit frame-owned PQ tone curve,
+separate display calibration and compatible L2 guidance. It does not execute the
+full independent `cb1-cm4-v1` scalar/spatial reference. L3/L8 are not stacked onto
+this runtime curve; L8 spatial and secondary controls remain unexecuted.
 Dolby Vision Adaptive HDR Mapping uses `cb1-dve-pixel-v1`: trim-guided expansion after reconstruction,
 protected shadows, common RGB gain and fresh output metadata. Added light is
 bounded by the display reference; existing brighter samples are not reduced.
@@ -46,9 +51,10 @@ panel measurement.
 L8 primary and present optional fields are checked against preserved raw RPU
 bytes. L10 PQ limits and present custom primaries are checked independently.
 Unknown target/primary IDs remain unsupported, without a default 100-nit target.
-Expert rejects unknown L9 mastering IDs and inconsistent custom raw/parsed
-coordinates. Standard and Basic retain their existing admission. Expert consumes
-L1/L3 maximum and average values; minimum is validated and preserved, not applied.
+LLDV Reference – HDR10 Output rejects unknown L9 mastering IDs and inconsistent custom
+raw/parsed coordinates. Reference and HDR10 Rendering retain their existing
+admission. LLDV Reference – HDR10 Output uses raw L1 maximum/average without folding
+L3; minimum is validated and descriptive, not a measured display-black anchor.
 Same-peak different-gamut L8 targets remain distinct; only gamut matches at the
 metadata's signed 16-bit coordinate precision participate in the anchor snapshot.
 L2 has no authored gamut; Adaptive HDR Mapping retains its scalar guidance for every display

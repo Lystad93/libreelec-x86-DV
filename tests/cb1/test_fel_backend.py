@@ -26,7 +26,7 @@ struct SourceBinding {
  bool operator==(const SourceBinding&) const = default;
 };
 struct OutputPreferences {int felUpscaling{}; uint64_t revision{1}; dvbridge_policy Policy() const {return {};}
- bool EffectiveFastChroma(int) const {return false;}};
+ };
 template<class... T> void DiagnosticLog(T&&...) {}
 }
 constexpr int LOGINFO=0;
@@ -34,7 +34,9 @@ enum dvbridge_gl_layout {DVBRIDGE_P010,DVBRIDGE_Y416};
 enum pl_chroma_location {PL_CHROMA_UNKNOWN,PL_CHROMA_LEFT,PL_CHROMA_TOP_LEFT};
 enum AVChromaLocation {AVCHROMA_LOC_UNSPECIFIED,AVCHROMA_LOC_TOPLEFT};
 pl_chroma_location dvbridge_map_chroma(AVChromaLocation p) {return p==AVCHROMA_LOC_TOPLEFT?PL_CHROMA_TOP_LEFT:PL_CHROMA_UNKNOWN;}
-constexpr int DVBRIDGE_MODE_STANDARD=0, DVBRIDGE_MODE_MASTER_REFERENCE=5,DVBRIDGE_MODE_ENHANCED_DV=4;
+pl_chroma_location SourceChroma(AVChromaLocation source,unsigned profile) SOURCECHROMA
+constexpr int DVBRIDGE_MODE_STANDARD=0, DVBRIDGE_MODE_MASTER_REFERENCE=5,DVBRIDGE_MODE_ENHANCED_DV=4,
+              DVBRIDGE_MODE_PLAYER_LED=8;
 struct dvbridge_gl_plane {unsigned texture{};};
 struct AVBufferRef {unsigned char* data{};};
 AVBufferRef* av_buffer_ref(AVBufferRef* p) {return new AVBufferRef(*p);}
@@ -44,7 +46,8 @@ struct AVFrame {int width{32},height{24}; int64_t pts{42}; AVBufferRef* hw_frame
 struct AVDRMFrameDescriptor {};
 struct dvbridge_dmabuf {dvbridge_gl_plane planes[3]{}; dvbridge_gl_layout layout{};
  AVFrame* mapping{}; void* display{}; int width{},height{}; void* images[2]{};};
-struct dvbridge_dmabuf_key {uintptr_t surface{},pool{};};
+struct dvbridge_dmabuf_key {uintptr_t surface{},pool{};
+ uint64_t objects_count{},objects[4][4]{},layers[2][5]{};};
 void* eglGetCurrentContext() {return reinterpret_cast<void*>(1);}
 bool dvbridge_dmabuf_make_key(dvbridge_dmabuf_key* key,const AVDRMFrameDescriptor* desc,int,int,const void* pool,void*,void*) {
  *key={reinterpret_cast<uintptr_t>(desc),reinterpret_cast<uintptr_t>(pool)}; return true;
@@ -103,6 +106,7 @@ public:
  enum class FrameStatus {Failed,Pending,Busy,Ready,Reused,Unsupported};
  struct Layer {
   dvbridge_gl_layout layout{}; int width{64},height{48}; dvbridge_gl_plane planes[3]{};
+  int originalELWidth{},originalELHeight{};
   double pts{42}; DVBRIDGE::SourceBinding binding{7,1,3}; std::shared_ptr<void> lease;
   AVChromaLocation chromaLocation{AVCHROMA_LOC_UNSPECIFIED};
  };
@@ -116,6 +120,7 @@ public:
  std::shared_ptr<void> m_hardwareLease;
  std::weak_ptr<AVFrame> m_hardwareFrame;
  void ClearFELPrefetch() {}
+ void BeginDiagnosticStream(uint64_t) {} // Diagnostic ownership is exercised separately.
  FrameStatus TakeFELPrefetch(const std::shared_ptr<AVFrame>&,DVBRIDGE::SourceBinding,
      const DVBRIDGE::OutputPreferences&,std::shared_ptr<dvbridge_fel_vpp>&,
      const dvbridge_fel_vpp_image*&) {assert(false && "Legacy test must not enter prefetch");return FrameStatus::Unsupported;}
@@ -128,13 +133,15 @@ public:
  Layer submitted{}; bool hasEL{},packed{},async{}; int filter{-1},submissions{};
  const dvbridge_policy* policy{}; FrameStatus renderStatus{FrameStatus::Ready};
  FrameStatus PrepareFrame(const Layer&,const Layer* el,const CDVMetadataBuffer&,dvbridge_geometry,
-     const DVBRIDGE::OutputPreferences& p,bool allowPacked,const dvbridge_policy* selected,bool allowAsync) {
+     const DVBRIDGE::OutputPreferences& p,bool allowPacked,const dvbridge_policy* selected,bool allowAsync,
+     const void* curve=nullptr,const std::string& curveName={}) {
   ++submissions; hasEL=el; submitted=el?*el:Layer{}; filter=p.felUpscaling;
   packed=allowPacked; async=allowAsync; policy=selected; return renderStatus;
  }
  FrameStatus PrepareHardwareFrame(const Layer& base,std::shared_ptr<AVFrame> enhancement,
      DVBRIDGE::SourceBinding enhancementBinding,const CDVMetadataBuffer& metadata,dvbridge_geometry geometry,
-     const DVBRIDGE::OutputPreferences& preferences,bool allowPacked,const dvbridge_policy* selected,bool allowAsync) METHOD
+     const DVBRIDGE::OutputPreferences& preferences,bool allowPacked,const dvbridge_policy* selected,bool allowAsync,
+     const void* curve=nullptr,const std::string& curveName={}) METHOD
 };
 int main() {
  using Status=CDVBridgeGLES::FrameStatus;
@@ -150,13 +157,14 @@ int main() {
   assert(run()==Status::Ready);
   assert(lastChroma==PL_CHROMA_TOP_LEFT);
   assert(r.hasEL && r.submitted.layout==DVBRIDGE_Y416 && r.submitted.width==64 && r.submitted.height==48);
+  assert(r.submitted.originalELWidth==32 && r.submitted.originalELHeight==24);
   assert(r.submitted.planes[0].texture==17 && r.submitted.binding==base.binding && r.submitted.pts==42);
   assert(r.filter==0 && r.packed && r.async && r.policy==&selected);
   assert(r.m_hardwareFELVpp);
   auto first=r.submitted.lease;
   assert(run()==Status::Ready && r.submitted.lease==first); // Same policy/frame reuses its import.
   r.submitted.lease.reset();first.reset();selected.mode=1;
-  assert(run()==Status::Ready && lastChroma==PL_CHROMA_LEFT);
+  assert(run()==Status::Ready && lastChroma==PL_CHROMA_TOP_LEFT);
   r.submitted.lease.reset();selected.mode=0;
   assert(run()==Status::Ready && lastChroma==PL_CHROMA_TOP_LEFT);
   first=r.submitted.lease;
@@ -165,12 +173,17 @@ int main() {
   assert(run()==Status::Pending); // Policy switch may not reuse a full-size VPP result.
   assert(r.hasEL && r.submitted.layout==DVBRIDGE_P010 && r.submitted.width==32 && r.submitted.height==24);
   assert(!r.m_hardwareFELVpp);
+  assert(r.submitted.originalELWidth==32 && r.submitted.originalELHeight==24);
   assert(r.submitted.planes[0].texture==17 && r.submitted.binding==base.binding && r.filter==1);
   assert(r.submitted.lease!=first && scaledImages==1); // Previous GPU owner still retains its VPP image.
   first.reset(); assert(scaledImages==0);
   auto nearest=r.submitted.lease;
   assert(run(false,false)==Status::Pending && r.submitted.lease==nearest);
   assert(!r.packed && !r.async && r.policy==&selected);
+  p.felUpscaling=2; ++p.revision;
+  assert(run()==Status::Pending && !r.m_hardwareFELVpp && scaledImages==0);
+  assert(r.filter==2 && r.submitted.layout==DVBRIDGE_P010 && r.submitted.width==32);
+  r.submitted.lease.reset();
   p.felUpscaling=0; ++p.revision;
   assert(run()==Status::Pending && r.submitted.layout==DVBRIDGE_Y416 && r.submitted.width==64);
   assert(r.submitted.lease!=nearest && importedImages==1);
@@ -256,7 +269,7 @@ int main() {
  }
  assert(importedImages==0 && scaledImages==0);
 }
-'''.replace('METHOD', method)
+'''.replace('METHOD', method).replace('SOURCECHROMA', body(source, 'pl_chroma_location SourceChroma('))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'test.cpp').write_text(program)

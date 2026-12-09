@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,54 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/cb1-stage.py"
 
 
 class StagingTests(unittest.TestCase):
+    def test_v2_overlay_inventory_is_locked(self):
+        tree = SCRIPT.parents[1]
+        lock = json.loads((tree / 'config/cb1-source-lock.json').read_text())
+        engine = tree / 'packages/multimedia/cb1-engine'
+        revision = re.search(r'^PKG_VERSION="([0-9a-f]{40})"$',
+                             (engine / 'package.mk').read_text(), re.M).group(1)
+        paths = [*(tree / 'packages/mediacenter/kodi/cb1-v2').glob('*.patch'),
+                 *(engine / 'patches' / revision).glob('*.patch'),
+                 *(tree / 'projects/Generic/filesystem/usr/share/kodi/media/cb1').rglob('*')]
+        expected = {p.relative_to(tree).as_posix() for p in paths if p.is_file()}
+        self.assertFalse(expected - lock['integration_files'].keys(),
+                         sorted(expected - lock['integration_files'].keys()))
+
+    def test_kodi_patch_inventory_matches_its_owners(self):
+        tree = SCRIPT.parents[1]
+        owners = json.loads((tree / 'config/cb1-patch-index.json').read_text())
+        prefix = 'projects/Generic/patches/kodi/'
+        actual = {p.relative_to(tree).as_posix() for p in (tree / prefix).rglob('*.patch')}
+        self.assertEqual(actual, {name for name in owners if name.startswith(prefix)})
+        for name in sorted(actual):
+            with self.subTest(patch=name):
+                pairs = re.findall(
+                    r'^--- (a/[^\n]+|/dev/null)\n\+\+\+ (b/[^\n]+|/dev/null)$',
+                    (tree / name).read_text(encoding='utf-8'), re.M)
+                targets = {new[2:] if new != '/dev/null' else old[2:]
+                           for old, new in pairs}
+                self.assertEqual(targets, set(owners[name]['files']))
+
+    def test_staged_adapter_has_no_obsolete_source_files(self):
+        tree = SCRIPT.parents[1]
+        lock = json.loads((tree / 'config/cb1-source-lock.json').read_text())
+        prefix = 'packages/mediacenter/kodi/cb1/src/'
+        actual = {p.relative_to(tree).as_posix() for p in (tree / prefix).rglob('*') if p.is_file()}
+        self.assertEqual(actual, {name for name in lock['staging'] if name.startswith(prefix)})
+
+    def test_hdr10plus_helpers_are_staged_with_matching_receipts(self):
+        tree = SCRIPT.parents[1]
+        lock = json.loads((tree / "config/cb1-source-lock.json").read_text())
+        for stem in ('cb1_hdr10plus', 'cb1_hdr10plus_analysis',
+                     'cb1_hdr10plus_curve', 'cb1_dv_hdr10plus'):
+            for suffix in ('.c', '.h'):
+                source = 'src/' + stem + suffix
+                destination = 'packages/mediacenter/kodi/cb1/' + source
+                self.assertIn(destination, lock['staging'])
+                self.assertEqual(lock['staging'][destination], {
+                    'source': source,
+                    'sha256': hashlib.sha256((tree/'CB1'/source).read_bytes()).hexdigest()})
+
     def test_libplacebo_patches_use_the_native_flat_patch_directory(self):
         tree = SCRIPT.parents[1]
         lock = json.loads((tree / "config/cb1-source-lock.json").read_text())
@@ -73,7 +122,7 @@ class StagingTests(unittest.TestCase):
     def test_release_declares_complete_model_from_cb1(self):
         tree = SCRIPT.parents[1]
         lock = json.loads((tree / "config/cb1-source-lock.json").read_text())
-        expected = {"contract/cb1_l1l3_bundle.h", "data/manifest.json",
+        expected = {"LICENSE.md", "contract/cb1_l1l3_bundle.h", "data/manifest.json",
                     "data/normalization.f32", "data/cb1_l1l3_schema.h"}
         expected.update(f"data/field-{i}.txt" for i in range(6))
         prefix = "packages/mediacenter/kodi/cb1-model/"

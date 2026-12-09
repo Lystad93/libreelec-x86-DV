@@ -7,29 +7,73 @@
 #include "cb1_circuit.h"
 #include <libplacebo/shaders/custom.h>
 static unsigned reference_intermediates;
+static bool scaled_quad_proof;
+static bool actual_scaled_quad;
 static bool track_reference_render(pl_renderer,const struct pl_frame *,const struct pl_frame *,const struct pl_render_params *);
 #define pl_render_image track_reference_render
 #include "../src/dvbridge_render.c"
 #undef pl_render_image
 #include "reference/master_vectors.h"
+#include "hdr10_expert_fixture.h"
 extern bool pl_shader_dovi_reference_component(pl_shader,const struct pl_cb1_dovi_reference *,
     int,pl_shader,pl_shader) __attribute__((weak));
 #endif
 
+static const struct pl_render_params *reference_test_params(const struct pl_render_params *,
+    struct pl_render_params *,struct pl_cb1_dovi_reference *);
 static bool track_reference_render(pl_renderer renderer,const struct pl_frame *source,
     const struct pl_frame *target,const struct pl_render_params *params)
 {
     if(params->cb1_dovi_reference && target->planes[0].texture->params.format->type==PL_FMT_FLOAT)
         reference_intermediates++;
+    struct pl_render_params copy;
+    struct pl_cb1_dovi_reference legacy;
+    params=reference_test_params(params,&copy,&legacy);
+    if(scaled_quad_proof && !params->cb1_dovi_reference && params->num_hooks==1)
+        actual_scaled_quad=((const struct active_mask *)params->hooks[0]->priv)->scaled_quad;
     return pl_render_image(renderer,source,target,params);
 }
 
 static bool full_reference_rows;
+static int reference_rows[2];
+static bool paired_reference_contract;
+static bool expect_identity_fusion;
+static bool expect_identity_quad;
+static unsigned observed_reference_passes;
+static void count_reference_pass(void *priv,const struct pl_render_info *info)
+{
+    (void)priv;observed_reference_passes++;
+    if(expect_identity_quad && info->pass->shader->params.gpu->glsl.subgroup_size)
+        assert(strstr(info->pass->shader->description,"Exact identity chroma quad reuse"));
+}
+static const struct pl_render_params *reference_test_params(const struct pl_render_params *params,
+    struct pl_render_params *copy,struct pl_cb1_dovi_reference *legacy)
+{
+    if(paired_reference_contract && params->cb1_dovi_reference){
+        /* The adapter must select the existing exact paired-row implementation. */
+        assert(params->cb1_dovi_reference->contract==2);
+        if(full_reference_rows){
+            *copy=*params;*legacy=*params->cb1_dovi_reference;
+            legacy->contract=1;copy->cb1_dovi_reference=legacy;params=copy;
+        }else if(expect_identity_fusion){
+            assert(!params->info_callback);
+            *copy=*params;copy->info_callback=count_reference_pass;params=copy;
+        }
+    }
+    if(scaled_quad_proof){
+        *copy=*params;copy->info_callback=count_reference_pass;params=copy;
+    }
+    return params;
+}
 bool __real_pl_render_image_cb1_active_rows(pl_renderer,const struct pl_frame *,
     const struct pl_frame *,const struct pl_render_params *,int,int);
 bool __wrap_pl_render_image_cb1_active_rows(pl_renderer r,const struct pl_frame *source,
     const struct pl_frame *target,const struct pl_render_params *params,int y0,int y1)
 {
+    struct pl_render_params copy;
+    struct pl_cb1_dovi_reference legacy;
+    reference_rows[0]=y0;reference_rows[1]=y1;
+    params=reference_test_params(params,&copy,&legacy);
     return full_reference_rows?pl_render_image(r,source,target,params):
         __real_pl_render_image_cb1_active_rows(r,source,target,params,y0,y1);
 }
@@ -57,8 +101,8 @@ static void raw_contract(void)
 {
 #ifdef CB1_MASTER_REFERENCE_API
     assert(CB1_DV_DV_MASTER_REFERENCE==9 && DVBRIDGE_MODE_MASTER_REFERENCE==5);
-    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_REFERENCE),"CB1-DVDVR.0.3"));
-    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_MASTER_REFERENCE),"CB1-DVDVMR.0.4"));
+    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_REFERENCE),"CB1-DVDVR.0.6"));
+    assert(!strcmp(cb1_circuit_version(CB1_DV_DV_MASTER_REFERENCE),"CB1-DVDVMR.0.6"));
     struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_MASTER_REFERENCE};
     assert(dvbridge_policy_validate(&policy)==DVBRIDGE_POLICY_VALID);
     size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
@@ -319,6 +363,314 @@ static void spatial_case(int storage,int shift,bool top,bool interleaved,int mmr
 #endif
 }
 
+static void player_led_fixture_color(AVDOVIMetadata *m)
+{
+    AVDOVIColorMetadata *color=av_dovi_get_color(m);
+    const AVRational matrix[9]={{1,1},{0,1},{1,2},{1,1},{-1,4},{-1,4},{1,1},{1,2},{0,1}};
+    memcpy(color->ycc_to_rgb_matrix,matrix,sizeof(matrix));
+    for(int i=1;i<3;i++)color->ycc_to_rgb_offset[i]=(AVRational){1,2};
+}
+
+static float player_led_reference_rgb(unsigned channel,int y,int u,int v)
+{
+    const float hpe_to_rgb[3][3]={{3.06441879,-2.16597676,.10155818},
+        {-.65612108,1.78554118,-.12943749},{.01736321,-.04725154,1.03004253}};
+    float q[3]={(y+.5f*v)/4096,(y-.25f*(u+v))/4096,(y+.5f*u)/4096};
+    float expected=0;
+    for(int i=0;i<3;i++)
+        expected+=hpe_to_rgb[channel][i]*pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,q[i])/1000;
+    return expected;
+}
+
+static struct pl_hook_res player_led_fail_hook(void *priv,const struct pl_hook_params *params)
+{
+    (void)priv;(void)params;
+    return (struct pl_hook_res){.failed=true};
+}
+
+static void player_led_pixels(pl_gpu gpu,struct pl_frame source,pl_tex output)
+{
+    size_t bytes;
+    AVDOVIMetadata *m=expert_fixture(&bytes,false);
+    av_dovi_get_header(m)->bl_video_full_range_flag=1;
+    AVDOVIColorMetadata *color=av_dovi_get_color(m);
+    color->signal_color_space=2;
+    color->signal_full_range_flag=1;
+    color->signal_bit_depth=12;
+    player_led_fixture_color(m);
+    const unsigned ramp[8]={0,16,64,256,512,640,740,980};
+    uint16_t codes[64];
+    for(int i=0;i<64;i++)codes[i]=ramp[i%8]<<6;
+    struct pl_tex_params texture=source.planes[0].texture->params;
+    texture.initial_data=codes;
+    source.planes[0].texture=pl_tex_create(gpu,&texture);assert(source.planes[0].texture);
+    struct dvbridge_renderer *renderer=dvbridge_renderer_create(gpu);assert(renderer);
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    struct dvbridge_creative_plan applied;
+    float original[64*4],pixels[64*4];
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3079,1500}};
+    m->num_ext_blocks=1;
+    const struct pl_hook fail={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
+        .hook=player_led_fail_hook,.signature=player_led_hook_signature};
+    cb1_master_reconstruct(renderer->renderer,&source,m,bytes,1,NAN,output,&fail,NULL,NULL);
+    applied.applied_levels=UINT32_MAX;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_FAILED);
+    assert(applied.applied_levels==UINT32_MAX);
+    dvbridge_renderer_reset(renderer);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    for(int c=0;c<3;c++){
+        assert(pixels[c]==0);
+        assert(pixels[4+c]>0 && pixels[4+c]<pixels[8+c]);
+        float gray=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,0.5f)/1000;
+        float bright=pl_hdr_rescale(PL_HDR_PQ,PL_HDR_NITS,0.625f)/1000;
+        assert(fabsf(pixels[16+c]-gray)<2e-4f && fabsf(pixels[20+c]-bright)<2e-4f);
+        assert(pixels[20+c]>.203f && pixels[20+c]<pixels[24+c] && pixels[24+c]<pixels[28+c]);
+    }
+    memcpy(original,pixels,sizeof(original));
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=5,
+        .l5={.left_offset=2,.right_offset=1,.top_offset=1,.bottom_offset=2}};
+    m->num_ext_blocks=2;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    for(int y=0;y<8;y++)for(int x=0;x<8;x++){
+        size_t i=(y*8+x)*4;
+        if(x>=2 && x<7 && y>=1 && y<6)
+            assert(!memcmp(pixels+i,original+i,4*sizeof(float)));
+        else
+            assert(pixels[i]==0 && pixels[i+1]==0 && pixels[i+2]==0 && pixels[i+3]==1);
+    }
+
+    /* A GUI swatch in the upper letterbox must survive the L5 mask,
+     * with the same orientation and alpha as the independent GUI raster. */
+    {
+        uint8_t gui_pixels[8*8*4]={0};
+        gui_pixels[(7*8+4)*4+0]=255;
+        gui_pixels[(7*8+4)*4+1]=255;
+        gui_pixels[(7*8+4)*4+2]=255;
+        gui_pixels[(7*8+4)*4+3]=255;
+        gui_pixels[(4*8+3)*4+0]=255;
+        gui_pixels[(4*8+3)*4+3]=128;
+        const uint16_t endpoints[]={0,0x3c00};
+        const pl_fmt gui_format=pl_find_named_fmt(gpu,"rgba8");
+        const pl_fmt lut_format=pl_find_named_fmt(gpu,"r16f");
+        assert(gui_format && lut_format);
+        pl_tex gui_tex=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=gui_format,
+            .sampleable=true,.initial_data=gui_pixels));
+        pl_tex lut=pl_tex_create(gpu,pl_tex_params(.w=2,.h=1,.format=lut_format,
+            .sampleable=true,.initial_data=endpoints));
+        assert(gui_tex && lut);
+        const struct dvbridge_native_overlay gui={.texture=gui_tex,.degamma=lut};
+        assert(dvbridge_render_player_led_gui(renderer,&policy,&source,m,bytes,1,NAN,output,&gui,NULL)==CB1_MASTER_READY);
+        float composed[8*8*4];
+        reference_read(gpu,output,0,0,8,8,composed);
+        const pl_matrix3x3 transform=pl_get_color_mapping_matrix(
+            pl_raw_primaries_get(PL_COLOR_PRIM_BT_709),pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020),
+            PL_INTENT_RELATIVE_COLORIMETRIC);
+        for(int y=0;y<8;y++)for(int x=0;x<8;x++){
+            const int i=(y*8+x)*4;
+            if(y==0 && x==4){
+                for(int c=0;c<3;c++)assert(fabsf(composed[i+c]-.203f)<1e-5f);
+            }else if(y==3 && x==3){
+                for(int c=0;c<3;c++){
+                    const float a=128.0f/255.0f;
+                    const float expected=pixels[i+c]*(1-a)+transform.m[c][0]*.203f*a;
+                    assert(fabsf(composed[i+c]-expected)<1e-5f);
+                }
+            }else{
+                assert(!memcmp(composed+i,pixels+i,4*sizeof(float)));
+            }
+        }
+        pl_tex_destroy(gpu,&gui_tex);
+        pl_tex_destroy(gpu,&lut);
+        assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    }
+    pl_fmt rgba8=pl_find_named_fmt(gpu,"rgba8");
+    assert(rgba8);
+    pl_tex carrier=pl_tex_create(gpu,pl_tex_params(.w=8,.h=8,.format=rgba8,.renderable=true));
+    assert(carrier);
+    GLuint fbo;
+    glGenFramebuffers(1,&fbo);
+    for(unsigned bits=10;bits<=12;bits+=2){
+        assert(dvbridge_pack_player_led_422(renderer,&policy,output,carrier,bits,true));
+        uint8_t packed[8*8*4];
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,
+            pl_opengl_unwrap(gpu,carrier,NULL,NULL,NULL),0);
+        glReadPixels(0,0,8,8,GL_RGBA,GL_UNSIGNED_BYTE,packed);
+        assert(glGetError()==GL_NO_ERROR);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        const uint8_t black[]={128,16,0,255};
+        for(int y=0;y<8;y++){
+            if(y>=2 && y<7)continue;
+            for(int x=0;x<8;x++)assert(!memcmp(packed+(y*8+x)*4,black,sizeof(black)));
+        }
+        assert(memcmp(packed+(2*8+2)*4,black,sizeof(black)));
+    }
+    glDeleteFramebuffers(1,&fbo);
+    pl_tex_destroy(gpu,&carrier);
+    pl_tex fitted=NULL;
+    const struct dvbridge_geometry same={8,8,0,0,8,8,8,8};
+    const struct dvbridge_geometry placed={8,8,2,1,8,8,12,10};
+    assert(dvbridge_fit_player_led(renderer,output,&fitted,same)==output && !fitted);
+    assert(dvbridge_fit_player_led(renderer,output,&fitted,placed)==fitted && fitted);
+    float placed_pixels[12*10*4];
+    reference_read(gpu,fitted,0,0,12,10,placed_pixels);
+    for(int y=0;y<10;y++)for(int x=0;x<12;x++){
+        const float *pixel=placed_pixels+(y*12+x)*4;
+        if(x>=2 && x<10 && y>=1 && y<9)
+            assert(fabsf(pixel[0]-pixels[((y-1)*8+x-2)*4])<1e-6f);
+        else
+            assert(pixel[0]==0 && pixel[1]==0 && pixel[2]==0);
+    }
+    const struct dvbridge_geometry clipped={8,8,2,2,4,3,8,8,.crop={2,2,6,5}};
+    assert(dvbridge_fit_player_led(renderer,output,&fitted,clipped)==fitted && fitted);
+    float clipped_pixels[8*8*4];
+    reference_read(gpu,fitted,0,0,8,8,clipped_pixels);
+    for(int y=0;y<8;y++)for(int x=0;x<8;x++){
+        const float *pixel=clipped_pixels+(y*8+x)*4;
+        if(x>=2 && x<6 && y>=2 && y<5)
+            assert(fabsf(pixel[0]-pixels[(y*8+x)*4])<1e-6f);
+        else
+            assert(pixel[0]==0 && pixel[1]==0 && pixel[2]==0);
+    }
+    pl_tex_destroy(gpu,&fitted);
+    policy.expert_black_nits=.01;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(pixels[4]==0 && pixels[(8+2)*4]>0 && pixels[(6*8+2)*4]==0);
+    policy.expert_black_nits=0;
+    *av_dovi_get_ext(m,2)=*av_dovi_get_ext(m,1);
+    m->num_ext_blocks=3;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_INVALID);
+    m->num_ext_blocks=2;
+    av_dovi_get_ext(m,1)->l5.top_offset=6;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_INVALID);
+    m->num_ext_blocks=1;
+    policy.expert_black_nits=.01;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    for(int c=0;c<3;c++)assert(fabsf(pixels[c]-.01f/1000)<1e-6f);
+    policy.expert_black_nits=0;
+    pl_tex neutral=source.planes[1].texture;
+    uint16_t chroma[32];
+    for(int i=0;i<32;i++)chroma[i]=(i%2?528:496)<<6;
+    texture=neutral->params;
+    texture.initial_data=chroma;
+    pl_tex colored=pl_tex_create(gpu,&texture);assert(colored);
+    source.planes[1].texture=colored;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    for(int c=0;c<3;c++)
+        assert(fabsf(pixels[16+c]-player_led_reference_rgb(c,2048,-64,64))<3e-4f);
+    const uint64_t source_hash=applied.source_hash;
+    const uint32_t source_levels=applied.preserved_levels;
+    const struct cb1_cmv40_options always={.mode=CB1_CMV40_ALWAYS};
+    dvbridge_renderer_set_cmv40(renderer,&always);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    assert(applied.cmv40_status==CB1_CMV40_APPEND);
+    assert(applied.cm4 && applied.l3_present && applied.mastering_primaries_present);
+    assert(pl_raw_primaries_equal(&applied.mastering_primaries,pl_raw_primaries_get(PL_COLOR_PRIM_DISPLAY_P3)));
+    assert(!(applied.applied_levels&((1u<<3)|(1u<<8))) && m->num_ext_blocks==1);
+    assert(applied.source_hash==source_hash && applied.source_bytes==bytes && applied.preserved_levels==source_levels);
+
+    *av_dovi_get_ext(m,1)=(AVDOVIDmData){.level=2,.l2={.target_max_pq=3079,
+        .trim_slope=3072,.trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
+        .trim_saturation_gain=2048,.ms_weight=-1}};
+    m->num_ext_blocks=2;
+    av_dovi_get_ext(m,0)->l1.max_pq=3100;
+    void *saved=av_memdup(m,bytes);assert(saved);
+    const struct {
+        struct cb1_cmv40_options options;
+        enum cb1_cmv40_status expected;
+    } choices[]={
+        {{.mode=CB1_CMV40_DISABLED},CB1_CMV40_OFF},
+        {{.mode=CB1_CMV40_NO_L2},CB1_CMV40_NOT_SELECTED},
+        {{.mode=CB1_CMV40_ALWAYS},CB1_CMV40_APPEND},
+        {{.mode=CB1_CMV40_AUTO,.trigger=2000},CB1_CMV40_NOT_SELECTED},
+        {{.mode=CB1_CMV40_AUTO,.trigger=4000},CB1_CMV40_APPEND},
+        {{.mode=CB1_CMV40_AUTO2},CB1_CMV40_NOT_SELECTED},
+        {{.mode=CB1_CMV40_AUTO2,.headroom=20},CB1_CMV40_APPEND},
+    };
+    for(unsigned i=0;i<sizeof(choices)/sizeof(*choices);i++){
+        dvbridge_renderer_set_cmv40(renderer,&choices[i].options);
+        assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+        assert(applied.cmv40_status==choices[i].expected && applied.cm4==(choices[i].expected==CB1_CMV40_APPEND));
+        assert((applied.applied_levels&(1u<<2)) && !(applied.applied_levels&(1u<<8)));
+        assert(!memcmp(m,saved,bytes));
+    }
+    dvbridge_renderer_set_cmv40(renderer,&choices[1].options);
+    dvbridge_renderer_set_l2_trims_disabled(renderer,true);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    assert(applied.cmv40_status==CB1_CMV40_NOT_SELECTED && !(applied.applied_levels&(1u<<2)));
+    assert((applied.preserved_levels&(1u<<2)) && !memcmp(m,saved,bytes));
+    av_free(saved);
+    av_dovi_get_ext(m,1)->l2.target_max_pq=0;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_INVALID);
+    av_dovi_get_ext(m,1)->l2.target_max_pq=3079;
+    dvbridge_renderer_set_l2_trims_disabled(renderer,false);
+
+    m->num_ext_blocks=AV_DOVI_MAX_EXT_BLOCKS;
+    dvbridge_renderer_set_cmv40(renderer,NULL);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,original);
+    dvbridge_renderer_set_cmv40(renderer,&always);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    assert(applied.cmv40_status==CB1_CMV40_REJECTED && (applied.applied_levels&(1u<<2)));
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(!memcmp(original,pixels,sizeof(original)));
+    dvbridge_renderer_set_l2_trims_disabled(renderer,true);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    assert(applied.cmv40_status==CB1_CMV40_REJECTED && !(applied.applied_levels&(1u<<2)));
+    assert(m->num_ext_blocks==AV_DOVI_MAX_EXT_BLOCKS);
+    dvbridge_renderer_set_l2_trims_disabled(renderer,false);
+
+    av_dovi_get_ext(m,0)->l1.max_pq=3650;
+    *av_dovi_get_ext(m,2)=player_led_l3();
+    *av_dovi_get_ext(m,3)=player_led_l8(3072,2048);
+    m->num_ext_blocks=4;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,&applied)==CB1_MASTER_READY);
+    assert(applied.cmv40_status==CB1_CMV40_EXISTING && !applied.mastering_primaries_present);
+    assert(applied.applied_levels&(1u<<3));
+    assert(applied.l8_coverage.applied==0xdf && !applied.l2_coverage.applied);
+    dvbridge_renderer_set_cmv40(renderer,NULL);
+    reference_read(gpu,output,0,0,8,8,original);
+    av_dovi_get_ext(m,1)->level=0;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(!memcmp(original,pixels,sizeof(original)));
+    AVDOVIDmData *l8=av_dovi_get_ext(m,3);
+    memset(l8->l8.saturation_vector_field,255,6);
+    memset(l8->l8.hue_vector_field,0,6);
+    memset(l8->dvbridge_original_bytes+13,255,6);
+    memset(l8->dvbridge_original_bytes+19,0,6);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(!memcmp(original,pixels,sizeof(original)));
+    av_dovi_get_ext(m,2)->level=0;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(fabsf(original[16]-pixels[16])>1e-4f);
+    memcpy(original,pixels,sizeof(original));
+    *l8=player_led_l8(2048,2048);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(fabsf(original[16]-pixels[16])>1e-4f);
+    source.planes[1].texture=neutral;
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(pixels[0]==0);
+    *l8=player_led_l8(2048,2052);
+    assert(dvbridge_render_player_led(renderer,&policy,&source,m,bytes,1,NAN,output,NULL)==CB1_MASTER_READY);
+    reference_read(gpu,output,0,0,8,8,pixels);
+    assert(fabsf(pixels[0]-4.f/4096)<1e-6f);
+    dvbridge_renderer_destroy(renderer);
+    pl_tex_destroy(gpu,&source.planes[0].texture);
+    pl_tex_destroy(gpu,&colored);
+    av_free(m);
+}
+
 static void fel_spatial(void)
 {
     struct reference_gpu g=reference_gpu_create();pl_renderer renderer=pl_renderer_create(g.log,g.gl->gpu);
@@ -352,7 +704,17 @@ static void fel_spatial(void)
     struct pl_render_params params=pl_render_default_params;
     params.cb1_dovi_reference=&raw;params.cb1_dovi_transport=true;params.min_fbo_precision=32;
     params.disable_linear_scaling=true;params.peak_detect_params=NULL;params.dither_params=NULL;params.sigmoid_params=NULL;
-    assert(pl_render_image(renderer,&frames[0],&target,&params));
+    assert(cb1_master_reconstruct(renderer,&frames[0],m,bytes,1.0,0.5,output,NULL,NULL,NULL)==CB1_MASTER_INVALID);
+    frames[0].enhancement_layer=NULL;
+    assert(cb1_master_reconstruct(renderer,&frames[0],m,bytes,1.0,1.0,output,NULL,NULL,NULL)==CB1_MASTER_INVALID);
+    frames[0].enhancement_layer=&frames[1];
+    assert(cb1_master_reconstruct(renderer,&frames[0],m,bytes,1.0,1.0,output,NULL,NULL,NULL)==CB1_MASTER_UNSUPPORTED);
+    h->el_spatial_resampling_filter_flag=1;
+    /* Software and hardware imports initially carry the base-layer YCbCr repr. */
+    struct pl_frame decoded=frames[0];
+    decoded.repr.sys=PL_COLOR_SYSTEM_BT_2020_NC;
+    decoded.repr.dovi=NULL;
+    assert(cb1_master_reconstruct(renderer,&decoded,m,bytes,1.0,1.0,output,NULL,NULL,NULL)==CB1_MASTER_READY);
     /* Literal arrays from the independent Python oracle, contract 1. */
     const int ycodes[8][8]={
         {1984,1984,1984,1984,1984,1984,1984,1984},
@@ -373,6 +735,55 @@ static void fel_spatial(void)
         if(got!=expected)fprintf(stderr,"FEL %d,%d,%d: %d expected %d\n",x,y,c,got,expected);
         assert(got==expected);
     }
+    /* The same spatial FEL pixels must reach grading, with no second NLQ. */
+    player_led_fixture_color(m);
+    *av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={0,3079,1500}};
+    m->num_ext_blocks=1;
+    struct dvbridge_policy policy={.revision=1,.mode=DVBRIDGE_MODE_HDR10_EXPERT,
+        .tv={1000,DVBRIDGE_PANEL_OLED,DVBRIDGE_GAMUT_BT2020}};
+    struct dvbridge_renderer *offline=dvbridge_renderer_create(g.gl->gpu);assert(offline);
+    assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,.5,output,NULL)==CB1_MASTER_INVALID);
+    assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,NULL)==CB1_MASTER_READY);
+    reference_read(g.gl->gpu,output,0,0,8,8,values);
+    const int probes[2][2]={{0,0},{7,7}};
+    for(int i=0;i<2;i++){
+        int x=probes[i][0],y=probes[i][1];
+        int chroma=ccodes[y][x/2]-2048;
+        for(int c=0;c<3;c++)
+            assert(fabsf(values[(y*8+x)*4+c]-player_led_reference_rgb(c,ycodes[y][x],chroma,chroma))<3e-4f);
+    }
+    *av_dovi_get_ext(m,1)=player_led_l8(3072,2048);
+    m->num_ext_blocks=2;
+    float untrimmed=values[0];
+    struct dvbridge_creative_plan applied;
+    assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,&applied)==CB1_MASTER_READY);
+    reference_read(g.gl->gpu,output,0,0,8,8,values);
+    assert(fabsf(values[0]-1.25f*untrimmed)<1e-5f);
+    assert(applied.reason==DVBRIDGE_CREATIVE_SPATIAL_UNQUALIFIED && (applied.l8_coverage.preserved&32));
+    float reference[8*8*4];memcpy(reference,values,sizeof(reference));
+    AVDOVIDmData *l8=av_dovi_get_ext(m,1);
+    l8->l8.ms_weight=2048;
+    l8->dvbridge_original_bytes[8]=8;
+    assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,&applied)==CB1_MASTER_READY);
+    reference_read(g.gl->gpu,output,0,0,8,8,values);
+    assert(!memcmp(reference,values,sizeof(reference)) && !(applied.l8_coverage.applied&32));
+
+    AVDOVIDmData *lower=av_dovi_get_ext(m,1),*upper=av_dovi_get_ext(m,2);
+    *lower=(AVDOVIDmData){.level=2,.l2={.target_max_pq=2800,
+        .trim_slope=2048,.trim_offset=2048,.trim_power=2048,.trim_chroma_weight=2048,
+        .trim_saturation_gain=2048,.ms_weight=-1}};
+    *upper=*lower;upper->l2.target_max_pq=3500;
+    m->num_ext_blocks=3;
+    assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,&applied)==CB1_MASTER_READY);
+    assert(applied.l2_detail.state==DVBRIDGE_DETAIL_SENTINEL);
+    reference_read(g.gl->gpu,output,0,0,8,8,reference);
+    lower->l2.ms_weight=512;upper->l2.ms_weight=4095;
+    assert(dvbridge_render_player_led(offline,&policy,&decoded,m,bytes,1,1,output,&applied)==CB1_MASTER_READY);
+    assert(applied.l2_detail.state==DVBRIDGE_DETAIL_NUMERIC && !applied.l2_detail.executed);
+    assert(applied.l2_detail.code>512 && applied.l2_detail.code<4095 && (applied.l2_coverage.preserved&32));
+    reference_read(g.gl->gpu,output,0,0,8,8,values);
+    assert(!memcmp(reference,values,sizeof(reference)));
+    dvbridge_renderer_destroy(offline);
     /* Matching top-left grids retain Annex B reconstruction and their output phase. */
     frames[0].planes[1].shift_y=frames[1].planes[1].shift_y=-.5f;
     assert(pl_render_image(renderer,&frames[0],&target,&params));
@@ -382,6 +793,43 @@ static void fel_spatial(void)
     reference_read(g.gl->gpu,output,0,0,8,8,values);
     for(int y=0;y<8;y++)for(int x=0;x<8;x++)for(int c=0;c<3;c++)
         assert(roundf(values[(y*8+x)*4+c]*4095)==(c?topcodes[y][x/2]:ycodes[y][x]));
+    /* Compare the packed EL rows with a wider storage format carrying the same codes. */
+    struct pl_cb1_dovi_reference packed_raw=raw;
+    packed_raw.contract=2;
+    params.cb1_dovi_reference=&packed_raw;
+    for(int depth=8;depth<=10;depth+=2){
+        packed_raw.el_depth=depth;
+        for(int c=0;c<3;c++) packed_raw.nlq[c].offset=1<<(depth-1);
+        for(int wide=0;wide<2;wide++){
+            struct pl_frame el=frames[1];
+            const int storage=depth==8 && !wide?8:16;
+            const int shift=depth==10 && !wide?6:0;
+            el.repr.bits=(struct pl_bit_encoding){storage,depth,shift};
+            for(int p=0;p<2;p++){
+                const int size=p?2:4,lanes=p?2:1;
+                uint8_t samples8[16];
+                uint16_t samples16[16];
+                for(int i=0;i<size*size*lanes;i++){
+                    unsigned code=(i*251+19)&((1u<<depth)-1);
+                    samples8[i]=code;
+                    samples16[i]=code<<shift;
+                }
+                pl_fmt fmt=pl_find_fmt(g.gl->gpu,PL_FMT_UNORM,lanes,storage,storage,
+                    PL_FMT_CAP_SAMPLEABLE);assert(fmt);
+                const void *samples=storage==8?(const void *)samples8:samples16;
+                el.planes[p].texture=pl_tex_create(g.gl->gpu,pl_tex_params(.w=size,.h=size,
+                    .format=fmt,.sampleable=true,.initial_data=samples));
+                assert(el.planes[p].texture);
+            }
+            frames[0].enhancement_layer=&el;
+            assert(pl_render_image(renderer,&frames[0],&target,&params));
+            reference_read(g.gl->gpu,output,0,0,8,8,wide?values:reference);
+            for(int p=0;p<2;p++) pl_tex_destroy(g.gl->gpu,&el.planes[p].texture);
+        }
+        assert(!memcmp(reference,values,sizeof(reference)));
+    }
+    frames[0].enhancement_layer=&frames[1];
+    params.cb1_dovi_reference=&raw;
     for(int phases=1;phases<3;phases++){
         frames[0].planes[1].shift_y=(phases&1)?-.5f:0;
         frames[1].planes[1].shift_y=(phases&2)?-.5f:0;
@@ -396,6 +844,9 @@ static void fel_spatial(void)
     }
     frames[0].enhancement_layer=&same_size;
     frames[0].planes[1].shift_y=same_size.planes[1].shift_y=-.5f;
+    assert(cb1_master_reconstruct(renderer,&frames[0],m,bytes,1.0,1.0,output,NULL,NULL,NULL)==CB1_MASTER_UNSUPPORTED);
+    h->el_spatial_resampling_filter_flag=0;
+    assert(cb1_master_reconstruct(renderer,&frames[0],m,bytes,1.0,1.0,output,NULL,NULL,NULL)==CB1_MASTER_READY);
     assert(pl_render_image(renderer,&frames[0],&target,&params));
     reference_read(g.gl->gpu,output,0,0,8,8,values);
     for(int i=0;i<8*8;i++)for(int c=0;c<3;c++){
@@ -407,6 +858,24 @@ static void fel_spatial(void)
         same_size.planes[1].shift_y=(phases&2)?-.5f:0;
         assert(!pl_render_image(renderer,&frames[0],&target,&params));
     }
+    frames[0].enhancement_layer=NULL;
+    frames[0].planes[1].shift_y=0;
+    h->disable_residual_flag=1;
+    h->bl_video_full_range_flag=1;
+    AVDOVIColorMetadata *color=av_dovi_get_color(m);
+    color->signal_color_space=2;
+    color->signal_full_range_flag=1;
+    color->signal_bit_depth=12;
+    for(int c=1;c<3;c++)color->ycc_to_rgb_offset[c]=(AVRational){1,2};
+    AVDOVIReshapingCurve *curve=&av_dovi_get_mapping(m)->curves[0];
+    curve->poly_order[0]=2;
+    curve->poly_coef[0][1]=0;
+    curve->poly_coef[0][2]=1<<23;
+    assert(cb1_master_reconstruct(renderer,&frames[0],m,bytes,1.0,NAN,output,NULL,NULL,NULL)==CB1_MASTER_READY);
+    reference_read(g.gl->gpu,output,0,0,8,8,values);
+    for(int i=0;i<8*8;i++)for(int c=0;c<3;c++)
+        assert(roundf(values[i*4+c]*4095)==(c?2048:1024));
+    player_led_pixels(g.gl->gpu,frames[0],output);
     for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&same_size.planes[p].texture);
     for(int f=0;f<2;f++)for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&frames[f].planes[p].texture);
     pl_tex_destroy(g.gl->gpu,&output);pl_renderer_destroy(&renderer);av_free(m);reference_gpu_destroy(&g);
@@ -427,6 +896,9 @@ static void transport(bool lifecycle,bool rows)
 {
     struct reference_gpu g=reference_gpu_create();
     struct dvbridge_renderer *renderer=dvbridge_renderer_create(g.gl->gpu);assert(renderer);
+    assert(!renderer->rgb && "Direct transport must not allocate composition backing");
+    assert(dvbridge_renderer_supports_mode(renderer,DVBRIDGE_MODE_STANDARD));
+    assert(dvbridge_renderer_supports_mode(renderer,DVBRIDGE_MODE_MASTER_REFERENCE));
     if(g.log){pl_renderer_destroy(&renderer->renderer);renderer->renderer=pl_renderer_create(g.log,g.gl->gpu);}
     size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
     AVDOVIRpuDataHeader *h=av_dovi_get_header(m);
@@ -476,10 +948,11 @@ static void transport(bool lifecycle,bool rows)
         assert(dvbridge_render_master_reference(renderer,&source,m,bytes,1,1,geometry,output,false,NULL)==CB1_MASTER_UNSUPPORTED);
         h->el_spatial_resampling_filter_flag=1;
     }
-    dvbridge_renderer_set_fast_chroma(renderer,true);
-    dvbridge_renderer_set_fel_nearest(renderer,true);
+
+    dvbridge_renderer_set_fel_filter(renderer,DVBRIDGE_FEL_BILINEAR);
     dvbridge_renderer_set_processing_optimizations(renderer,true);
     assert(dvbridge_render_master_reference(renderer,&source,m,bytes,1,lifecycle?NAN:1,geometry,output,false,NULL)==CB1_MASTER_READY);
+    assert(!renderer->rgb && "Full-raster Master writes transport directly");
     const struct dvbridge_candidate *candidate=dvbridge_render_candidate(renderer);assert(candidate);
     unsigned count;const uint32_t *packets=dvbridge_packets(candidate,&count);assert(packets && count);
     GLuint fbo;glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
@@ -492,6 +965,29 @@ static void transport(bool lifecycle,bool rows)
         uint8_t expected[4]={c>>4,128,(c&15)<<4,255};
         if(memcmp(pixels+4*i,expected,4))fprintf(stderr,"carrier mismatch %u: %u %u %u\n",i,pixels[4*i],pixels[4*i+1],pixels[4*i+2]);
         assert(!memcmp(pixels+4*i,expected,4));
+    }
+    if(lifecycle){
+        /* Switch the same 4K offscreen carrier to player-led, then restore
+         * Master. Use a fresh renderer for player-led mapping as in its API. */
+        uint8_t master[16*4];
+        memcpy(master,pixels,sizeof(master));
+        assert(dvbridge_render_commit(renderer));
+        struct dvbridge_renderer *lldv=dvbridge_renderer_create(g.gl->gpu);assert(lldv);
+        pl_tex linear=reference_texture(g.gl->gpu,3840,2160,NULL);
+        struct dvbridge_policy policy=reference_policy();
+        policy.tv.gamut=DVBRIDGE_GAMUT_BT2020;
+        assert(dvbridge_render_player_led(lldv,&policy,&source,m,bytes,1,NAN,linear,NULL)==CB1_MASTER_READY);
+        assert(dvbridge_pack_player_led_422(lldv,&policy,linear,output,12,false));
+        assert(!dvbridge_render_candidate(lldv));
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glReadPixels(0,0,16,1,GL_RGBA,GL_UNSIGNED_BYTE,pixels);assert(glGetError()==GL_NO_ERROR);
+        assert(memcmp(master,pixels,sizeof(master)));
+        dvbridge_renderer_reset(renderer);
+        assert(dvbridge_render_master_reference(renderer,&source,m,bytes,1,NAN,geometry,output,false,NULL)==CB1_MASTER_READY);
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+        glReadPixels(0,0,16,1,GL_RGBA,GL_UNSIGNED_BYTE,pixels);assert(glGetError()==GL_NO_ERROR);
+        assert(!memcmp(master,pixels,sizeof(master)));
+        pl_tex_destroy(g.gl->gpu,&linear);dvbridge_renderer_destroy(lldv);
     }
     free(pixels);glBindFramebuffer(GL_FRAMEBUFFER,0);glDeleteFramebuffers(1,&fbo);
     assert(dvbridge_render_commit(renderer));assert(!dvbridge_render_candidate(renderer));
@@ -572,8 +1068,8 @@ static void transport(bool lifecycle,bool rows)
             int w=texture->params.w,hh=texture->params.h,n=p?2:1;
             uint16_t *data=malloc((size_t)w*hh*n*sizeof(*data));assert(data);
             for(int y=0;y<hh;y++)for(int x=0;x<w;x++)for(int c=0;c<n;c++)
-                data[((size_t)y*w+x)*n+c]=(f?(384+(x*17+y*43+c*67)%256):
-                    (64+(x*29+y*31+c*157)%896))<<6;
+                /* BL enumerates every storage word, including ignored low bits. */
+                data[((size_t)y*w+x)*n+c]=f?(384+(x*17+y*43+c*67)%256)<<6:(uint16_t)(x+(size_t)y*w+c*137);
             glBindTexture(GL_TEXTURE_2D,pl_opengl_unwrap(g.gl->gpu,texture,NULL,NULL,NULL));
             glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,hh,p?GL_RG:GL_RED,GL_UNSIGNED_SHORT,data);
             assert(glGetError()==GL_NO_ERROR);
@@ -603,17 +1099,36 @@ static void transport(bool lifecycle,bool rows)
         struct dvbridge_native_overlay overlay={.texture=gui,.degamma=decode,.pq=encode,.rect={100,269,104,285}};
         size_t frame_bytes=(size_t)3840*2160*4;
         uint8_t *expected=malloc(frame_bytes),*actual=malloc(frame_bytes);assert(expected && actual);
-        const int offsets[][2]={{277,281},{1,3},{279,276},{0,0},{275,279}};
+        const int offsets[][2]={{277,281},{1,3},{279,276},{0,0},{275,279},{0,0},{7,11},{3,5},{0,0},{279,283},{3,9},{279,283}};
         for(unsigned test=0;test<sizeof(offsets)/sizeof(offsets[0]);test++)for(int flip=0;flip<2;flip++){
+            geometry.y=test==9?1:0; /* An odd destination row must not exchange adjacent source phases. */
+            source.crop.y1=geometry.source_height=geometry.height=test==9?2158:2160;
+            if(test>=5){
+                h->disable_residual_flag=test!=7;
+                for(int c=0;c<3;c++){
+                    AVDOVIReshapingCurve *curve=&av_dovi_get_mapping(m)->curves[c];
+                    curve->pivots[0]=test==8?256:0;curve->pivots[1]=test==8?768:1023;
+                    curve->mapping_idc[0]=AV_DOVI_MAPPING_POLYNOMIAL;
+                    curve->poly_order[0]=1;curve->poly_coef[0][0]=0;
+                    curve->poly_coef[0][1]=1<<23;curve->poly_coef[0][2]=0;
+                }
+                if(test==10)av_dovi_get_mapping(m)->curves[0].poly_coef[0][0]=1<<20;
+                source.planes[1].shift_y=(test==6 || test==9)?0:-.5f;
+            }
             av_dovi_get_ext(m,1)->l5.top_offset=offsets[test][0];
             av_dovi_get_ext(m,1)->l5.bottom_offset=offsets[test][1];
             uint32_t expected_packets[1024];unsigned expected_count=0;
             for(int full=0;full<2;full++){
                 full_reference_rows=full;
+                expect_identity_fusion=paired_reference_contract && test>=5 && test!=7 && test!=10 && !geometry.y;
+                observed_reference_passes=0;
                 struct dvbridge_renderer *current=full?control:renderer;
-                dvbridge_renderer_set_overlay_visible(current,test==0);
+                const bool with_gui=test==0 || test==9 || test==11;
+                dvbridge_renderer_set_overlay_visible(current,with_gui);
                 assert(dvbridge_render_master_reference(current,&source,m,bytes,2+test,2+test,
-                    geometry,output,flip,test==0?&overlay:NULL)==CB1_MASTER_READY);
+                    geometry,output,flip,with_gui?&overlay:NULL)==CB1_MASTER_READY);
+                if(expect_identity_fusion && !full)
+                    assert(observed_reference_passes==(g.gl->gpu->glsl.subgroup_size?1:3));
                 const struct dvbridge_candidate *pending=dvbridge_render_candidate(current);assert(pending);
                 unsigned n;const uint32_t *p=dvbridge_packets(pending,&n);assert(n<=1024);
                 if(!full){expected_count=n;memcpy(expected_packets,p,n*sizeof(*p));}
@@ -627,15 +1142,32 @@ static void transport(bool lifecycle,bool rows)
                 assert(dvbridge_render_commit(current));
             }
             full_reference_rows=false;
-            if(memcmp(expected,actual,frame_bytes))fprintf(stderr,"L5 rows mismatch case %u flip %d\n",test,flip);
+            if(memcmp(expected,actual,frame_bytes)){
+                fprintf(stderr,"L5 rows mismatch case %u flip %d\n",test,flip);
+                unsigned shown=0;
+                for(size_t i=0;i<frame_bytes && shown<8;i++)if(expected[i]!=actual[i]){
+                    fprintf(stderr,"byte %zu x%zu y%zu channel%zu %u != %u\n",i,(i/4)%3840,i/(4*3840),i%4,expected[i],actual[i]);shown++;
+                }
+            }
             assert(!memcmp(expected,actual,frame_bytes));
         }
+        struct dvbridge_renderer *lldv=dvbridge_renderer_create(g.gl->gpu);assert(lldv);
+        pl_tex linear=reference_texture(g.gl->gpu,3840,2160,NULL);
+        struct dvbridge_policy policy=reference_policy();
+        policy.tv.gamut=DVBRIDGE_GAMUT_BT2020;
+        av_dovi_get_ext(m,1)->l5.top_offset=277;
+        av_dovi_get_ext(m,1)->l5.bottom_offset=281;
+        h->disable_residual_flag=0;
+        reference_rows[0]=reference_rows[1]=0;
+        assert(dvbridge_render_player_led(lldv,&policy,&source,m,bytes,50,50,linear,NULL)==CB1_MASTER_READY);
+        assert(reference_rows[0]==277 && reference_rows[1]==1879);
+        pl_tex_destroy(g.gl->gpu,&linear);dvbridge_renderer_destroy(lldv);
         free(expected);free(actual);dvbridge_renderer_destroy(control);
         pl_tex_destroy(g.gl->gpu,&gui);pl_tex_destroy(g.gl->gpu,&decode);pl_tex_destroy(g.gl->gpu,&encode);
-        puts("PASS 10 complete FEL/MMR carriers: odd/asymmetric L5, flip, reused state, GUI across bars");
+        puts("PASS 24 complete FEL/MMR/identity carriers: L5, flip, identity+GUI, both chroma phases, residual and pivot guards");
     }
     pl_gpu_finish(g.gl->gpu);
-    assert(renderer->fast_chroma && renderer->fel_nearest && renderer->processing_optimizations);
+    assert(renderer->fel_filter==DVBRIDGE_FEL_BILINEAR && renderer->processing_optimizations);
     dvbridge_renderer_destroy(renderer);
     for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&source.planes[p].texture);
     if(!lifecycle)for(int p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&enhancement.planes[p].texture);
@@ -646,6 +1178,13 @@ static void resolutions(bool placement)
 {
     struct reference_gpu g=reference_gpu_create();
     struct dvbridge_renderer *r=dvbridge_renderer_create(g.gl->gpu);assert(r);
+    if(scaled_quad_proof && getenv("CB1_TEST_NO_FRAGMENT_QUAD"))r->fragment_quad=false;
+    const bool fragment_quad=r->fragment_quad;
+    if(scaled_quad_proof && !fragment_quad){
+        puts("SKIP Master scaled-quad proof: fragment_quad=0, optimized_cases=0");
+        dvbridge_renderer_destroy(r);reference_gpu_destroy(&g);exit(77);
+    }
+    unsigned proof_cases=0,optimized_cases=0,reduced_passes=0;
     if(g.log){pl_renderer_destroy(&r->renderer);r->renderer=pl_renderer_create(g.log,g.gl->gpu);}
     size_t bytes;AVDOVIMetadata *m=task3_fixture(&bytes);
     av_dovi_get_header(m)->vdr_bit_depth=12;av_dovi_get_header(m)->coef_log2_denom=23;
@@ -656,12 +1195,19 @@ static void resolutions(bool placement)
     for(unsigned c=0;c<3;c++)av_dovi_get_mapping(m)->curves[c].poly_coef[0][1]=1<<23;
     m->num_ext_blocks=1;*av_dovi_get_ext(m,0)=(AVDOVIDmData){.level=1,.l1={.max_pq=3079,.avg_pq=1800}};
     const int sizes[][2]={{1920,1080},{3840,2020},{1920,800},{1280,720},{3840,2160},
-        {1920,1080},{3840,2020}};
+        {1920,1080},{3840,2020},{1920,1080}};
     pl_tex output=pl_tex_create(g.gl->gpu,pl_tex_params(.w=3840,.h=2160,
         .format=pl_find_named_fmt(g.gl->gpu,"rgba8"),.renderable=true));assert(output);
     size_t frame_bytes=(size_t)3840*2160*4;
-    uint8_t *upright=malloc(frame_bytes),*flipped=malloc(frame_bytes);assert(upright && flipped);
+    uint8_t *upright=malloc(frame_bytes),*flipped=malloc(frame_bytes);
+    uint8_t *control=scaled_quad_proof?malloc(frame_bytes):NULL;
+    assert(upright && flipped && (!scaled_quad_proof || control));
     for(unsigned test=0;test<sizeof(sizes)/sizeof(sizes[0]);test++){
+        m->num_ext_blocks=1;
+        if(test==7){
+            AVDOVIReshapingCurve *curve=&av_dovi_get_mapping(m)->curves[0];
+            curve->poly_order[0]=2;curve->poly_coef[0][1]=0;curve->poly_coef[0][2]=1<<23;
+        }
         int w=sizes[test][0],h=sizes[test][1],height=(int)((int64_t)h*3840/w);
         struct pl_frame source={.num_planes=2,.crop={0,0,w,h},
             .repr={.bits={.sample_depth=16,.color_depth=10,.bit_shift=6}}};
@@ -705,6 +1251,22 @@ static void resolutions(bool placement)
             memcpy(overlay.rect,(float[4]){100,60,104,100},sizeof(overlay.rect));overlay.input_pq=true;
         }
         for(unsigned flip=0;flip<2;flip++){
+        unsigned baseline_passes=0,baseline_packets=0;uint32_t baseline_wire[640];
+        void *metadata=scaled_quad_proof?av_memdup(m,bytes):NULL;
+        if(scaled_quad_proof){
+            assert(metadata);
+            r->fragment_quad=false;dvbridge_renderer_reset(r);observed_reference_passes=0;actual_scaled_quad=false;
+            assert(dvbridge_render_master_reference(r,&source,m,bytes,test*2,NAN,geometry,output,flip,test==6?&overlay:NULL)==CB1_MASTER_READY);
+            assert(!actual_scaled_quad);
+            baseline_passes=observed_reference_passes;
+            const uint32_t *wire=dvbridge_packets(dvbridge_render_candidate(r),&baseline_packets);
+            assert(wire && baseline_packets<=5);memcpy(baseline_wire,wire,baseline_packets*128*sizeof(*wire));
+            unsigned fbo;pl_opengl_unwrap(g.gl->gpu,output,NULL,NULL,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+            glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,control);assert(glGetError()==GL_NO_ERROR);
+            assert(dvbridge_render_commit(r));dvbridge_renderer_reset(r);
+            assert(!memcmp(metadata,m,bytes));
+            r->fragment_quad=fragment_quad;observed_reference_passes=0;actual_scaled_quad=false;
+        }
         reference_intermediates=0;
         enum cb1_master_status status=dvbridge_render_master_reference(r,&source,m,bytes,test*2,NAN,geometry,output,flip,test==6?&overlay:NULL);
         if(status!=CB1_MASTER_READY)fprintf(stderr,"source %dx%d status %d\n",w,h,status);
@@ -715,8 +1277,9 @@ static void resolutions(bool placement)
             margins[2]==geometry.y+(test==6?7:0) && margins[3]==2160-geometry.y-geometry.height+(test==6?11:0));
         unsigned fbo;pl_opengl_unwrap(g.gl->gpu,output,NULL,NULL,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);
         uint8_t center[4];glReadPixels(2000,1080,1,1,GL_RGBA,GL_UNSIGNED_BYTE,center);
-        if(center[1]!=128 || (center[2]&15))fprintf(stderr,"center %dx%d RGBA %u %u %u %u\n",w,h,center[0],center[1],center[2],center[3]);
-        assert(glGetError()==GL_NO_ERROR && center[1]==128 && (center[2]&15)==0);
+        unsigned center_y=test==7?64:128;
+        if(center[1]!=center_y || (center[2]&15))fprintf(stderr,"center %dx%d RGBA %u %u %u %u\n",w,h,center[0],center[1],center[2],center[3]);
+        assert(glGetError()==GL_NO_ERROR && center[1]==center_y && (center[2]&15)==0);
         uint8_t row[3840*4];glReadPixels(0,1080,3840,1,GL_RGBA,GL_UNSIGNED_BYTE,row);
         for(unsigned x=0;x<3840;x+=2){
             unsigned cb=(row[x*4]<<4)|(row[x*4+2]>>4);
@@ -730,6 +1293,21 @@ static void resolutions(bool placement)
         }
         glReadPixels(0,0,3840,2160,GL_RGBA,GL_UNSIGNED_BYTE,flip?flipped:upright);
         assert(glGetError()==GL_NO_ERROR);
+        if(scaled_quad_proof){
+            assert(!memcmp(control,flip?flipped:upright,frame_bytes));
+            assert(!memcmp(metadata,m,bytes));av_free(metadata);
+            unsigned packets;const uint32_t *wire=dvbridge_packets(dvbridge_render_candidate(r),&packets);
+            assert(packets==baseline_packets && !memcmp(wire,baseline_wire,packets*128*sizeof(*wire)));
+            bool resized=w!=geometry.width || h!=geometry.height;
+            unsigned expected_delta=resized?1:0;
+            printf("Master scaled-quad case=%u flip=%u fragment_quad=%u actual_gate=%u baseline_passes=%u optimized_passes=%u expected_delta=%u\n",
+                test,flip,(unsigned)fragment_quad,(unsigned)actual_scaled_quad,baseline_passes,observed_reference_passes,expected_delta);
+            fflush(stdout);
+            assert(actual_scaled_quad==resized);
+            assert(observed_reference_passes+expected_delta==baseline_passes);
+            proof_cases++;optimized_cases+=actual_scaled_quad;
+            reduced_passes+=baseline_passes-observed_reference_passes;
+        }
         if(test==6){
             uint8_t *pixels=flip?flipped:upright;
             assert(pixels[((size_t)(flip?2159-65:65)*3840+100)*4+1]!=16);
@@ -749,8 +1327,13 @@ static void resolutions(bool placement)
         for(unsigned p=0;p<2;p++)pl_tex_destroy(g.gl->gpu,&source.planes[p].texture);
         if(test==6){pl_tex_destroy(g.gl->gpu,&overlay.texture);pl_tex_destroy(g.gl->gpu,&overlay.degamma);pl_tex_destroy(g.gl->gpu,&overlay.pq);}
     }
-    free(upright);free(flipped);
+    free(upright);free(flipped);free(control);
     dvbridge_renderer_destroy(r);pl_tex_destroy(g.gl->gpu,&output);av_free(m);reference_gpu_destroy(&g);
+    if(scaled_quad_proof){
+        assert(optimized_cases>0 && reduced_passes==optimized_cases);
+        printf("PASS Master scaled-quad: fragment_quad=1 cases=%u optimized_cases=%u removed_passes=%u; forced-off pixels/packets identical\n",
+            proof_cases,optimized_cases,reduced_passes);
+    }
     puts("PASS Master 1080p, 720p and cropped sources");
 }
 
@@ -764,7 +1347,10 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"transport")){transport(false,false);return 0;}
     if(!strcmp(argv[2],"lifecycle")){transport(true,false);return 0;}
     if(!strcmp(argv[2],"rows")){transport(false,true);return 0;}
+    if(!strcmp(argv[2],"paired")){paired_reference_contract=true;transport(false,true);return 0;}
+    if(!strcmp(argv[2],"paired-quad")){expect_identity_quad=true;paired_reference_contract=true;transport(false,true);return 0;}
     if(!strcmp(argv[2],"resolutions")){resolutions(false);return 0;}
+    if(!strcmp(argv[2],"scaled-quad")){scaled_quad_proof=true;resolutions(false);return 0;}
     if(!strcmp(argv[2],"placement")){resolutions(true);return 0;}
     assert(!"Master Reference GPU route missing");
     return 1;

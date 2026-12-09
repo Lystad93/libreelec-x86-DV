@@ -10,6 +10,11 @@ PKG_SITE="http://www.busybox.net"
 PKG_URL="https://busybox.net/downloads/${PKG_NAME}-${PKG_VERSION}.tar.bz2"
 PKG_DEPENDS_TARGET="toolchain libtirpc"
 PKG_DEPENDS_INIT="toolchain libtirpc"
+. "${ROOT}/packages/sysutils/cb1-secure-update/activation"
+PKG_NEED_UNPACK+=" ${ROOT}/packages/sysutils/cb1-secure-update/activation"
+if [ "${CB1_SECURE_UPDATE}" = "yes" ]; then
+  PKG_NEED_UNPACK+=" ${ROOT}/config/cb1-update-root.pub ${ROOT}/config/cb1-update-build.json"
+fi
 PKG_LONGDESC="BusyBox combines tiny versions of many common UNIX utilities into a single small executable."
 PKG_BUILD_FLAGS="-parallel +lto +size"
 
@@ -117,6 +122,8 @@ makeinstall_target() {
 
   mkdir -p ${INSTALL}/usr/lib/libreelec
     cp ${PKG_DIR}/scripts/functions ${INSTALL}/usr/lib/libreelec
+    cp ${PKG_DIR}/scripts/installer-boot-log ${INSTALL}/usr/lib/libreelec
+    chmod 755 ${INSTALL}/usr/lib/libreelec/installer-boot-log
     cp ${PKG_DIR}/scripts/fs-resize ${INSTALL}/usr/lib/libreelec
     sed -e "s/@DISTRONAME@/${DISTRONAME}/g" \
         -i ${INSTALL}/usr/lib/libreelec/fs-resize
@@ -158,6 +165,7 @@ post_install() {
   enable_service shell.service
   enable_service show-version.service
   enable_service var.mount
+  enable_service installer-boot-log.service
   enable_service locale.service
 
   # cron support
@@ -194,6 +202,7 @@ makeinstall_init() {
   sed -e "s/@DISTRONAME@/${DISTRONAME}/g" \
       -e "s/@KERNEL_NAME@/${KERNEL_NAME}/g" \
       -e "s/@SYSTEM_SIZE@/${SYSTEM_SIZE}/g" \
+      -e "s/@CB1_SECURE_UPDATE@/${CB1_SECURE_UPDATE:-no}/g" \
       -i ${INSTALL}/init
   chmod 755 ${INSTALL}/init
 }

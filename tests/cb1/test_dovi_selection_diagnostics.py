@@ -19,6 +19,7 @@ class DoviSelectionDiagnostics(unittest.TestCase):
 #define FMT_HEADER_ONLY
 #include <fmt/format.h>
 #include "cores/VideoPlayer/DVDDemuxers/BlurayDovi.h"
+#include "cores/VideoPlayer/Interface/DemuxPacket.h"
 #include <cassert>
 #include <climits>
 #include <string>
@@ -42,6 +43,10 @@ struct CDVDDemuxFFmpeg {
  AVFormatContext* m_pFormatContext{avformat_alloc_context()};bool m_bMatroska{};
  Input input;Input* m_pInput{&input};std::unique_ptr<CBlurayDovi> m_blurayDovi;
  int m_blurayBase{-1},m_blurayEnhancement{-1};
+ unsigned m_doviGroups=0;
+ bool m_blurayAwaitBase=false;
+ DemuxPacket::DoviLayerTimes m_blurayTiming;
+ uint64_t m_blurayEpoch{0};
  struct AVCodecParametersDeleter {void operator()(AVCodecParameters* p)const{avcodec_parameters_free(&p);}};
  void InitBlurayDovi(unsigned int);
  CDVDDemuxFFmpeg(){assert(m_pFormatContext);static const AVInputFormat format{.name="mpegts"};m_pFormatContext->iformat=&format;
@@ -54,6 +59,7 @@ void streams(CDVDDemuxFFmpeg& d,int count){
   auto* s=avformat_new_stream(d.m_pFormatContext,nullptr);assert(s);
   s->id=0x1011+i*4;s->time_base={1,90000};
   s->codecpar->codec_type=AVMEDIA_TYPE_VIDEO;s->codecpar->codec_id=AV_CODEC_ID_HEVC;
+  s->codecpar->codec_tag=MKTAG('h','v','c','1');
  }
 }
 void group(CDVDDemuxFFmpeg& d){
@@ -73,6 +79,7 @@ void check(CDVDDemuxFFmpeg& d,const char* reason,int inventory,bool joined=false
   }
   if(line.starts_with("DV input stream:")){
    rows++;
+   assert(line.find("codec_tag=0x31637668")!=std::string::npos);
    if(inventoryConfig && line.find("pid=4117 ")!=std::string::npos){
     configurations++;assert(line.find(inventoryConfig)!=std::string::npos);
    }

@@ -3,12 +3,21 @@
 # Copyright (C) 2017-present Team LibreELEC (https://libreelec.tv)
 
 PKG_NAME="LibreELEC-settings"
-PKG_VERSION="9cf5f9868c48878a31ee9f97d290af889dd1c879"
-PKG_SHA256="5252c211d0cf2df0df4966dc3365e7c3a6c01528970c1703fa815f5cda8a17b7"
+PKG_VERSION="43b834fa64cb4901c86c96275b417e728d34dda7"
+PKG_SHA256="fc2ffea6e4fefcfb543b6babe1e21bed7c0cf2c30b495f8434dd07a0e2c3d1ce"
 PKG_LICENSE="GPL-2.0-or-later"
 PKG_SITE="https://libreelec.tv"
 PKG_URL="https://github.com/LibreELEC/service.libreelec.settings/archive/${PKG_VERSION}.tar.gz"
 PKG_DEPENDS_TARGET="toolchain Python3 connman dbussy"
+. "${ROOT}/packages/sysutils/cb1-secure-update/activation"
+PKG_NEED_UNPACK+=" ${ROOT}/packages/sysutils/cb1-secure-update/activation"
+if [ "${CB1_SECURE_UPDATE}" = "yes" ]; then
+  PKG_VERSION="26763411b04649d11df0f6c3f05d8c3b8546f05f"
+  PKG_SHA256="09a140ffbf3b65a0483610f024a806f6208e6a0bae397770543b91aa03253ea9"
+  PKG_URL="https://github.com/CroqueMr/service.libreelec.settings/archive/${PKG_VERSION}.tar.gz"
+  PKG_DEPENDS_TARGET+=" cb1-secure-update"
+fi
+PKG_STAMP="${PKG_VERSION}"
 PKG_LONGDESC="LibreELEC-settings: is a settings dialog for LibreELEC"
 
 PKG_MAKE_OPTS_TARGET="ADDON_VERSION=${OS_VERSION} \

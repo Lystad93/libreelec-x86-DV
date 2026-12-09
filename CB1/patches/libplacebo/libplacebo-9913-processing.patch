@@ -1,11 +1,13 @@
-CB1 processing additions: SPDX-License-Identifier: GPL-3.0-or-later
-Algorithm attribution: dangerouslaser, YBLOD pre2/pre3. See docs/SOURCE-TRANSPORT.md.
+Original CB1 processing ABI/glue: SPDX-License-Identifier: GPL-2.0-or-later
+Replacement lookup/reshape emitters: SPDX-License-Identifier: LGPL-2.1-or-later
+Historical transport/optimization attribution: dangerouslaser, YBLOD pre2/pre3.
+See docs/SOURCE-TRANSPORT.md and docs/ADAPTER-MIGRATION.md.
 Original libplacebo copyright and license notices remain unchanged.
 
 diff --git a/src/include/libplacebo/renderer.h b/src/include/libplacebo/renderer.h
 --- a/src/include/libplacebo/renderer.h
 +++ b/src/include/libplacebo/renderer.h
-@@ -364,6 +364,8 @@
+@@ -366,6 +366,8 @@
      bool cb1_dovi_transport;
      // Exact native transport sampler cache, default off. Validated GPU only.
      bool cb1_exact_scaler_cache;
@@ -57,7 +59,7 @@ diff --git a/src/include/libplacebo/shaders/colorspace.h b/src/include/libplaceb
 diff --git a/src/renderer.c b/src/renderer.c
 --- a/src/renderer.c
 +++ b/src/renderer.c
-@@ -776,7 +776,8 @@
+@@ -777,7 +777,8 @@
          .antiring    = params->antiringing_strength,
          .no_widening = params->skip_anti_aliasing && usage != SAMPLER_LOWPASS,
          .cb1_fp32_lut = params->cb1_fp32_scaler_lut,
@@ -67,7 +69,7 @@ diff --git a/src/renderer.c b/src/renderer.c
          .lut         = lut,
      };
  
-@@ -2128,7 +2129,7 @@
+@@ -2129,7 +2130,7 @@
          }
  #endif
          if (params->cb1_dovi_transport) {
@@ -76,7 +78,7 @@ diff --git a/src/renderer.c b/src/renderer.c
              // Internal carrier only. The output hook owns opponent encoding.
              pass->img.repr.sys = PL_COLOR_SYSTEM_RGB;
              pass->img.repr.levels = PL_COLOR_LEVELS_FULL;
-@@ -2137,6 +2138,7 @@
+@@ -2138,6 +2139,7 @@
                  .repr              = &pass->img.repr,
                  .color_adjustment  = params->color_adjustment,
                  .enhancement_layer = el_sh,
@@ -87,7 +89,7 @@ diff --git a/src/renderer.c b/src/renderer.c
 diff --git a/src/shaders.h b/src/shaders.h
 --- a/src/shaders.h
 +++ b/src/shaders.h
-@@ -242,6 +242,14 @@
+@@ -242,6 +242,17 @@
  bool sh_require(pl_shader sh, enum pl_shader_sig insig, int w, int h);
  
  struct pl_dovi_metadata;
@@ -99,17 +101,19 @@ diff --git a/src/shaders.h b/src/shaders.h
 +    const struct pl_frame *image, bool chroma, pl_tex vertical);
 +bool sh_dovi_reference_chroma(pl_shader sh, pl_tex chroma, unsigned depth, bool top_left);
 +bool sh_dovi_reference_output(pl_shader sh, pl_shader luma, pl_tex chroma, unsigned depth, int w, int h);
++bool sh_dovi_p5_fast_grid(pl_shader sh, const struct pl_cb1_dovi_reference *data,
++                         const struct pl_frame *image, bool chroma);
++bool sh_dovi_p5_fast_output(pl_shader sh, pl_shader luma, pl_tex chroma, int w, int h);
  
  // Add the NLQ-decoded enhancement-layer residual to the (already reshaped)
  // base layer. `el_signal` names a no-arg function (typically produced by
 diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
 --- a/src/shaders/colorspace.c
 +++ b/src/shaders/colorspace.c
-@@ -51,6 +51,39 @@
-          "vec3 v2=v*v, v4=v2*v2, v8=v4*v4, v16=v8*v8, v32=v16*v16, v64=v32*v32;\n"
+@@ -52,6 +52,43 @@
           "%s = ((v64*v8)*v4)*v2*pow(v, vec3(0.84375));\n"
           "}\n", signal, signal);
-+}
+ }
 +
 +static void cb1_colour_dense_eotf(pl_shader sh)
 +{
@@ -127,35 +131,74 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
 +static bool cb1_colour_lookup(pl_shader sh, const struct pl_cb1_dovi_processing *p,
 +                              bool encode)
 +{
-+    if (!p || !(p->groups & 8) || !p->pq_texture[encode]) return false;
-+    ident_t lut=sh_bind(sh,p->pq_texture[encode],PL_TEX_ADDRESS_CLAMP,
-+                       PL_TEX_SAMPLE_LINEAR,"cb1_colour_lut",NULL,NULL,NULL);
++    /* Public processing ABI: one 4096-entry table for each PQ direction. */
++    if (!p || !(p->groups & 8)) return false;
++    pl_tex texture = p->pq_texture[encode ? 1 : 0];
++    if (!texture) return false;
++    ident_t sample = sh_bind(sh, texture, PL_TEX_ADDRESS_CLAMP,
++                            PL_TEX_SAMPLE_LINEAR, "cb1_colour_lut", NULL, NULL, NULL);
++    const double domain[2][2] = {{0.02, 0.98}, {0.0000152587890625, 0.95}};
 +    if (!encode) GLSL("vec3 cb1_pq_source=color.rgb;bool cb1_decode_coarse=false;\n");
-+    /* Per-fragment refinement is bounded: out-of-domain values stay dense. */
-+    GLSL("if (all(greaterThan(color.rgb, vec3("$"))) && "
-+         "all(lessThan(color.rgb, vec3("$")))) {\n",
-+         SH_FLOAT(encode ? 0.0000152587890625 : 0.02), SH_FLOAT(encode ? 0.95 : 0.98));
-+    if (encode) GLSL("vec3 cb1_pos=sqrt(sqrt(color.rgb));\n");
-+    else GLSL("cb1_decode_coarse=true;vec3 cb1_pos=color.rgb;\n");
-+    GLSL("cb1_pos=(cb1_pos*4095.0+vec3(0.5))/4096.0;\n"
-+         "color.rgb=vec3(texture("$",vec2(cb1_pos.r,0.5)).r,\n"
-+         "texture("$",vec2(cb1_pos.g,0.5)).r,texture("$",vec2(cb1_pos.b,0.5)).r);\n"
-+         "} else {\n",lut,lut,lut);
++    GLSL("if(all(greaterThan(color.rgb,vec3("$"))) && all(lessThan(color.rgb,vec3("$")))){\n",
++         SH_FLOAT(domain[encode][0]), SH_FLOAT(domain[encode][1]));
++    GLSL(encode ? "vec3 cb1_pos=sqrt(sqrt(color.rgb));\n" :
++                  "cb1_decode_coarse=true;vec3 cb1_pos=color.rgb;\n");
++    GLSL("cb1_pos=(cb1_pos*4095.0+vec3(0.5))/4096.0;\ncolor.rgb=vec3(\n");
++    const char *lanes[] = {"r", "g", "b"};
++    for (int c = 0; c != 3; c++)
++        GLSL("texture("$",vec2(cb1_pos.%s,0.5)).r%s\n", sample, lanes[c], c == 2 ? ");" : ",");
++    GLSL("}else{\n");
 +    return true;
- }
++}
++
  
  void pl_shader_set_alpha(pl_shader sh, struct pl_color_repr *repr,
-@@ -215,7 +248,8 @@
+                          enum pl_alpha_mode mode)
+@@ -215,7 +252,42 @@
  #endif
  }
  
 -void pl_shader_dovi_reshape(pl_shader sh, const struct pl_dovi_metadata *data)
++/* Evaluate the processing ABI's axis tables and the remaining MMR cross terms.
++ * Keep axis/order accumulation and clamping identical to the numerical contract. */
++static bool cb1_reshape_texture(pl_shader sh, const struct pl_cb1_dovi_processing *p,
++                               const struct pl_reshape_data *curve, int channel, ident_t texture)
++{
++    if (!p || !texture) return false;
++    unsigned component = 1u << channel;
++    if (p->poly_components & component) {
++        ident_t row = SH_FLOAT((channel * 3 + 0.5) / 9.0);
++        ident_t low = SH_FLOAT_DYN(curve->pivots[0]);
++        ident_t high = SH_FLOAT_DYN(curve->pivots[curve->num_pivots - 1]);
++        GLSL("color[%d]=clamp(texture("$",vec2((sig[%d]*1023.0+0.5)/1024.0,"$")).r,"$","$");\n",
++             channel, texture, channel, row, low, high);
++        return true;
++    }
++    if (!(p->narrow_components & component)) return false;
++    GLSL("s="$";\n", SH_FLOAT_DYN(curve->mmr_constant[0]));
++    for (int axis = 0; axis != 3; axis++) {
++        ident_t row = SH_FLOAT((channel * 3 + axis + 0.5) / 9.0);
++        GLSL("s+=texture("$",vec2((sig[%d]*1023.0+0.5)/1024.0,"$")).r;\n", texture, axis, row);
++    }
++    GLSL("{vec4 cross1=vec4(sig.x*sig.y,sig.x*sig.z,sig.y*sig.z,sig.x*sig.y*sig.z);\n");
++    const char *terms[] = {"cross1", "cross1*cross1", "cross1*cross1*cross1"};
++    for (int order = 0; order < curve->mmr_order[0]; order++) {
++        ident_t weights = sh_var(sh, (struct pl_shader_var){.var=pl_var_vec4("cb1_cross"),
++            .data=&curve->mmr_coeffs[0][order][3]});
++        GLSL("s+=dot("$",%s);\n", weights, terms[order]);
++    }
++    ident_t low = SH_FLOAT_DYN(curve->pivots[0]);
++    ident_t high = SH_FLOAT_DYN(curve->pivots[curve->num_pivots - 1]);
++    GLSL("color[%d]=clamp(s,"$","$");}\n", channel, low, high);
++    return true;
++}
++
 +static void dovi_reshape(pl_shader sh, const struct pl_dovi_metadata *data,
 +                         const struct pl_cb1_dovi_processing *processing)
  {
  #ifdef PL_HAVE_DOVI
      if (!sh_require(sh, PL_SHADER_SIG_COLOR, 0, 0) || !data)
-@@ -231,6 +265,11 @@
+@@ -231,6 +303,11 @@
  
      float coeffs_data[8][4];
      float mmr_packed_data[8*6][4];
@@ -167,45 +210,17 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
  
      for (int c = 0; c < 3; c++) {
          const struct pl_reshape_data *comp = &data->comp[c];
-@@ -270,6 +309,37 @@
+@@ -270,6 +347,9 @@
          }
          if (identity) {
              GLSL("color[%d] = sig[%d]; \n", c, c);
 +            continue;
 +        }
-+        if (processing && mmr_lut && (processing->poly_components&(1u<<c))) {
-+            ident_t row=SH_FLOAT((c*3+0.5)/9.0);
-+            ident_t lo=SH_FLOAT_DYN(comp->pivots[0]);
-+            ident_t hi=SH_FLOAT_DYN(comp->pivots[comp->num_pivots-1]);
-+            GLSL("color[%d]=clamp(texture("$",vec2((sig[%d]*1023.0+0.5)/1024.0,"$")).r,"$","$"); \n",
-+                c,mmr_lut,c,row,lo,hi);
-+            continue;
-+        }
-+        if (processing && mmr_lut &&
-+            (processing->narrow_components&(1u<<c))) {
-+            ident_t constant=SH_FLOAT_DYN(comp->mmr_constant[0]);
-+            GLSL("s = "$"; \n",constant);
-+            for (int input=0;input<3;input++) {
-+                ident_t row=SH_FLOAT((c*3+input+0.5)/9.0);
-+                GLSL("s += texture("$",vec2((sig[%d]*1023.0+0.5)/1024.0,"$")).r; \n",
-+                     mmr_lut,input,row);
-+            }
-+            GLSL("{ vec4 cross1=vec4(sig.x*sig.y,sig.x*sig.z,sig.y*sig.z,sig.x*sig.y*sig.z); \n");
-+            for (int order=0;order<comp->mmr_order[0];order++) {
-+                float values[4];
-+                memcpy(values,&comp->mmr_coeffs[0][order][3],sizeof(values));
-+                ident_t cross=sh_var(sh,(struct pl_shader_var){.var=pl_var_vec4("cb1_cross"),.data=values});
-+                if (order==0) GLSL("s += dot("$",cross1); \n",cross);
-+                if (order==1) GLSL("s += dot("$",cross1*cross1); \n",cross);
-+                if (order==2) GLSL("s += dot("$",cross1*cross1*cross1); \n",cross);
-+            }
-+            ident_t lo=SH_FLOAT_DYN(comp->pivots[0]);
-+            ident_t hi=SH_FLOAT_DYN(comp->pivots[comp->num_pivots-1]);
-+            GLSL("color[%d]=clamp(s,"$","$"); } \n",c,lo,hi);
++        if (cb1_reshape_texture(sh, processing, comp, c, mmr_lut)) {
              continue;
          }
          if (reshape_univariate_mmr(sh, comp, c))
-@@ -425,9 +495,25 @@
+@@ -425,9 +505,25 @@
  #endif
  }
  
@@ -231,7 +246,7 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
      if (!sh_require(sh, PL_SHADER_SIG_COLOR, 0, 0))
          return;
      if (!repr || repr->sys != PL_COLOR_SYSTEM_DOLBYVISION || !repr->dovi) {
-@@ -436,7 +522,7 @@
+@@ -436,7 +532,7 @@
      }
      ident_t scale = SH_FLOAT(pl_color_repr_normalize(repr));
      GLSL("color.rgb *= vec3("$"); \n", scale);
@@ -240,7 +255,7 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
      if (enhancement_layer && repr->dovi->nlq_active) {
          ident_t el = sh_subpass(sh, enhancement_layer);
          if (el)
-@@ -455,7 +541,7 @@
+@@ -455,7 +551,7 @@
      GLSL("// pl_shader_decode_color \n"
           "{ \n");
      if (repr->sys == PL_COLOR_SYSTEM_DOLBYVISION)
@@ -249,7 +264,7 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
  
      enum pl_color_system orig_sys = repr->sys;
      pl_transform3x3 tr = pl_color_repr_decode(repr, params);
-@@ -572,18 +658,20 @@
+@@ -572,18 +668,20 @@
          });
  
          // PQ EOTF
@@ -279,7 +294,7 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
          if (SH_PARAMS(sh).cb1_stable_pq) {
              cb1_pq_oetf(sh, "color.rgb");
          } else {
-@@ -593,6 +681,7 @@
+@@ -593,6 +691,7 @@
               "color.rgb = pow(color.rgb, vec3(%f));                 \n",
               PQ_M1, PQ_C1, PQ_C2, PQ_C3, PQ_M2);
          }
@@ -290,11 +305,12 @@ diff --git a/src/shaders/colorspace.c b/src/shaders/colorspace.c
 diff --git a/src/shaders/dovi_reference.c b/src/shaders/dovi_reference.c
 --- /dev/null
 +++ b/src/shaders/dovi_reference.c
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,477 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +#include "shaders.h"
 +#include <libplacebo/shaders/colorspace.h>
 +#include <libplacebo/renderer.h>
++#include <math.h>
 +
 +static ident_t wide_values(pl_shader sh, const char *name, const int64_t *values, int count)
 +{
@@ -463,8 +479,7 @@ diff --git a/src/shaders/dovi_reference.c b/src/shaders/dovi_reference.c
 +}
 +
 +/* Raw 4:2:0 grids, without normalization, interpolation or crop recentering. */
-+static bool reference_planes(pl_shader sh, const struct pl_frame *frame,
-+                             unsigned depth, ident_t raw[3])
++bool pl_cb1_dovi_reference_frame_supported(const struct pl_frame *frame, unsigned depth)
 +{
 +    if (!frame || frame->num_planes < 2 || frame->num_planes > 3 ||
 +        frame->field != PL_FIELD_NONE || frame->rotation || frame->crop.x0 || frame->crop.y0)
@@ -476,23 +491,23 @@ diff --git a/src/shaders/dovi_reference.c b/src/shaders/dovi_reference.c
 +    unsigned storage = frame->repr.bits.sample_depth;
 +    unsigned shift = frame->repr.bits.bit_shift;
 +    if (!storage) storage = depth;
-+    if ((storage != 8 && storage != 16) || shift + depth > storage ||
++    if ((storage != 8 && storage != 16) || shift>storage || depth>storage-shift ||
 +        (frame->repr.bits.color_depth && frame->repr.bits.color_depth != depth))
 +        return false;
 +    int chroma_phase=-1;
++    bool seen[3]={0};
 +    for (int p = 0; p < frame->num_planes; p++) {
 +        const struct pl_plane *plane = &frame->planes[p];
 +        pl_tex tex = plane->texture;
-+        if (!tex || !tex->params.sampleable || tex->params.format->type != PL_FMT_UNORM)
++        if (!tex || !tex->params.sampleable || tex->params.d ||
++            tex->params.format->type != PL_FMT_UNORM || plane->components<1 || plane->components>4)
 +            return false;
-+        ident_t sampler = sh_bind(sh, tex, PL_TEX_ADDRESS_CLAMP, PL_TEX_SAMPLE_NEAREST,
-+                                  "ref_plane", NULL, NULL, NULL);
-+        if (!sampler) return false;
 +        for (int lane = 0; lane < plane->components; lane++) {
 +            int c = plane->component_mapping[lane];
 +            if (c < 0) continue;
 +            int sw = c ? width / 2 : width, shgt = c ? height / 2 : height;
-+            if (c > 2 || raw[c] || tex->params.w < sw || tex->params.h < shgt ||
++            if (c > 2 || seen[c] || lane>=tex->params.format->num_components ||
++                tex->params.w < sw || tex->params.h < shgt ||
 +                plane->shift_x != (c ? -.5f : 0) ||
 +                (plane->shift_y != 0 && (!c || plane->shift_y != -.5f)) ||
 +                tex->params.format->component_depth[lane] != storage)
@@ -502,6 +517,26 @@ diff --git a/src/shaders/dovi_reference.c b/src/shaders/dovi_reference.c
 +                if(chroma_phase>=0 && chroma_phase!=phase)return false;
 +                chroma_phase=phase;
 +            }
++            seen[c]=true;
++        }
++    }
++    return seen[0] && seen[1] && seen[2];
++}
++
++static bool reference_planes(pl_shader sh, const struct pl_frame *frame,
++                             unsigned depth, ident_t raw[3])
++{
++    if(!pl_cb1_dovi_reference_frame_supported(frame,depth))return false;
++    int width=frame->crop.x1,height=frame->crop.y1;
++    unsigned storage=frame->repr.bits.sample_depth?frame->repr.bits.sample_depth:depth;
++    unsigned shift=frame->repr.bits.bit_shift;
++    for(int p=0;p<frame->num_planes;p++){
++        const struct pl_plane *plane=&frame->planes[p];pl_tex tex=plane->texture;
++        ident_t sampler=sh_bind(sh,tex,PL_TEX_ADDRESS_CLAMP,PL_TEX_SAMPLE_NEAREST,"ref_plane",NULL,NULL,NULL);
++        if(!sampler)return false;
++        for(int lane=0;lane<plane->components;lane++){
++            int c=plane->component_mapping[lane];if(c<0)continue;
++            int sw=c?width/2:width,shgt=c?height/2:height;
 +            int channel = tex->params.format->sample_order[lane];
 +            raw[c] = sh_fresh(sh, "ref_raw");
 +            GLSLH("int "$"(ivec2 p){p=clamp(p,ivec2(0),ivec2(%d,%d));",
@@ -561,8 +596,51 @@ diff --git a/src/shaders/dovi_reference.c b/src/shaders/dovi_reference.c
 +    return horizontal;
 +}
 +
-+bool sh_dovi_reference_grid(pl_shader sh, const struct pl_cb1_dovi_reference *data,
-+                            const struct pl_frame *image, bool chroma, pl_tex vertical)
++static bool p5_fast_component(pl_shader sh, const struct pl_cb1_dovi_reference *data,
++                              int c, ident_t signal, const ident_t bounds[2])
++{
++    const struct pl_cb1_dovi_component *comp=&data->comp[c];
++    GLSL("{uvec3 s=clamp(uvec3("$"().rgb),"$","$");"
++         "vec3 v=vec3(s)/1024.0;float result=0.0;\n",signal,bounds[0],bounds[1]);
++    for(int p=0;p+1<comp->num_pivots;p++){
++        float values[22]={0};
++        double unit=ldexp(1.0,-data->denom);
++        int count=comp->method[p]?22:3;
++        if(comp->method[p]){
++            values[0]=comp->constant[p]*unit;
++            for(int o=0;o<comp->order[p];o++)for(int t=0;t<7;t++)
++                values[1+o*7+t]=comp->mmr[p][o][t]*unit;
++        }else for(int i=0;i<3;i++)values[i]=comp->poly[p][i]*unit;
++        struct pl_var var=pl_var_float("p5_coefficients");var.dim_a=count;
++        ident_t k=sh_var(sh,(struct pl_shader_var){.var=var,.data=values,.dynamic=true});
++        if(p+2==comp->num_pivots)GLSL(p?"else{\n":"{\n");
++        else GLSL("%sif(s[%d]<"$"){\n",p?"else ":"",c,
++            sh_var(sh,(struct pl_shader_var){.var=pl_var_uint("p5_pivot"),
++                .data=&(uint32_t){comp->pivots[p+1]},.dynamic=true}));
++        if(!comp->method[p]){
++            GLSL("result="$"[0]",k);
++            if(comp->order[p]>=1)GLSL("+"$"[1]*v[%d]",k,c);
++            if(comp->order[p]>=2)GLSL("+"$"[2]*v[%d]*v[%d]",k,c,c);
++            GLSL(";\n");
++        }else{
++            GLSL("float t[7]=float[7](v.x,v.y,v.z,v.x*v.y,v.x*v.z,v.y*v.z,"
++                 "floor(v.x*v.y*v.z*1048576.0)/1048576.0);result="$"[0];\n",k);
++            for(int o=0;o<comp->order[p];o++)for(int t=0;t<7;t++){
++                GLSL("result+="$"[%d]*",k,1+o*7+t);
++                if(!o)GLSL("t[%d];\n",t);
++                else if(o==1)GLSL("(floor(t[%d]*t[%d]*1048576.0)/1048576.0);\n",t,t);
++                else GLSL("(floor((floor(t[%d]*t[%d]*1048576.0)/1048576.0)*t[%d]*1048576.0)/1048576.0);\n",t,t,t);
++            }
++        }
++        GLSL("}\n");
++    }
++    GLSL("int prediction=int(clamp(floor(result*65536.0),0.0,65535.0));"
++         "color.r=float(clamp((prediction+8)>>4,0,4095));}\n");
++    return true;
++}
++
++static bool reference_grid(pl_shader sh, const struct pl_cb1_dovi_reference *data,
++                           const struct pl_frame *image, bool chroma, pl_tex vertical, bool fast)
 +{
 +    if (!data || !image || !sh_require(sh,PL_SHADER_SIG_NONE,0,0)) return false;
 +    GLSL("vec4 color;\n");
@@ -621,10 +699,48 @@ diff --git a/src/shaders/dovi_reference.c b/src/shaders/dovi_reference.c
 +            esig=sh_fresh(sh,"ref_el_signal");
 +            GLSLH("vec4 "$"(){return vec4(float("$"(ivec2("$"))));}\n",esig,el[c],position);
 +        }
-+        if (!reference_component(sh,data,c,signal,esig,bounds)) return false;
++        if (fast ? !p5_fast_component(sh,data,c,signal,bounds) :
++                   !reference_component(sh,data,c,signal,esig,bounds)) return false;
 +        if (chroma && c==1) GLSL("float ref_cb=color.r;\n");
 +    }
 +    if (chroma) GLSL("color=vec4(ref_cb,color.r,0.0,1.0);\n");
++    if (chroma && fast) GLSL("color.rg/=4095.0;\n");
++    return true;
++}
++
++bool sh_dovi_reference_grid(pl_shader sh, const struct pl_cb1_dovi_reference *data,
++                            const struct pl_frame *image, bool chroma, pl_tex vertical)
++{
++    return reference_grid(sh,data,image,chroma,vertical,false);
++}
++
++bool sh_dovi_p5_fast_grid(pl_shader sh, const struct pl_cb1_dovi_reference *data,
++                         const struct pl_frame *image, bool chroma)
++{
++    if(!data || data->residual || data->bl_depth!=10 || data->output_depth!=12)return false;
++    return reference_grid(sh,data,image,chroma,NULL,true);
++}
++
++bool sh_dovi_p5_fast_output(pl_shader sh, pl_shader luma, pl_tex chroma, int w, int h)
++{
++    if(!sh_require(sh,PL_SHADER_SIG_NONE,0,0))return false;
++    ident_t y=sh_subpass(sh,luma);
++    ident_t c=sh_bind(sh,chroma,PL_TEX_ADDRESS_CLAMP,PL_TEX_SAMPLE_LINEAR,"p5_chroma",NULL,NULL,NULL);
++    ident_t position=sh_attr_vec2(sh,"p5_position",&(pl_rect2df){0,0,w,h});
++    if(!y || !c || !position)return false;
++    ident_t fetch=sh_fresh(sh,"p5_fetch");
++    GLSLH("vec2 "$"(ivec2 p){p=clamp(p,ivec2(0),ivec2(%d,%d));"
++          "return round(texelFetch("$",p,0).rg*4095.0);}\n",fetch,w/2-1,h/2-1,c);
++    /* Five taps preserve the six-tap moments through cubic order. */
++    GLSL("ivec2 p=ivec2("$");int row=p.y/2;bool odd=(p.y&1)!=0;"
++         "vec2 a="$"(ivec2(p.x/2,row+(odd?-1:-2)));"
++         "vec2 d="$"(ivec2(p.x/2,row+(odd?-2:2)));"
++         "vec2 e="$"(ivec2(p.x/2,row+(odd?2:1)));"
++         "vec2 pos=vec2(float(p.x/2)+.5,float(row)+(odd?53.0/283.0:230.0/283.0)-float(!odd)+.5)/vec2(%d.0,%d.0);"
++         "vec2 b=texture("$",pos).rg*4095.0;"
++         "vec2 uv=clamp(floor((-(odd?27.0:4.0)*a+283.0*b-(odd?4.0:27.0)*e+4.0*d)/256.0+.5),0.0,4095.0);"
++         "vec4 color=vec4("$"().r,uv,4095.0)/4095.0;\n",
++         position,fetch,fetch,fetch,w/2,h/2,c,y);
 +    return true;
 +}
 +

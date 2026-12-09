@@ -10,21 +10,34 @@ import xml.etree.ElementTree as ET
 
 @unittest.skipUnless(os.environ.get('KODI_NATIVE_SOURCE_TREE'), 'Set patched Kodi source tree')
 class AdaptiveNamesTests(unittest.TestCase):
-    def test_authored_variant_and_precision_do_not_leak_into_ai_policy(self):
+    def test_ai_adaptive_uses_the_shared_scene_curve_without_changing_reference(self):
         tree = Path(os.environ['KODI_NATIVE_SOURCE_TREE'])
         source = (tree/'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVOutputSettings.h').read_text()
-        enums = source.split('enum class OutputMode',1)[1].split('// Decoder ingress',1)[0]
+        enums = source.split('enum class HDR10SourceMode',1)[1].split('// Decoder ingress',1)[0]
         preferences = source.split('struct OutputPreferences',1)[1].split('inline std::mutex&',1)[0]
+        window = (tree/'xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp').read_text()
+        probe = re.search(r'auto policy = preferences.Policy\(\);.*?(?=\s*policy.tv =)', window, re.S).group(0)
         program = '''
 #define HAVE_DVBRIDGE
 #include "dvbridge_policy.h"
+#include "cb1_cmv40.h"
+#include <array>
 #include <cassert>
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include "utils/DVBridgeFastRendering.h"
-using DVBRIDGE::FastRenderingEnabled;
-enum class OutputMode ENUMS
+#include "utils/DVBridgePresentation.h"
+#include "cores/VideoPlayer/DVDCodecs/Video/DVOutputTransport.h"
+using DVBRIDGE::OutputMode;
+using DVBRIDGE::OutputTransport;
+using DVBRIDGE::SDR_LLDV;
+using DVBRIDGE::HDR10_LLDV;
+using DVBRIDGE::HDR10PLUS_LLDV;
+using DVBRIDGE::HLG_LLDV;
+using DVBRIDGE::ConvertedPlayerLed;
+enum class HDR10SourceMode ENUMS
+using CurveChoices = std::array<uint64_t, 8>;
+#include "cores/VideoPlayer/CB1StudioLiveEdit.h"
 struct OutputPreferences PREFS
 int main() {
   OutputPreferences a; a.output=OutputMode::AdaptiveB; a.peak=2500; a.gamut=2;
@@ -34,10 +47,37 @@ int main() {
   a.output=OutputMode::EnhancedDV;
   assert(a.Policy().adaptive==DVBRIDGE_ADAPTIVE_B_FP16);
   a.hdr10Source=HDR10SourceMode::EnhancedDV;
-  assert(a.HDR10Policy().adaptive==DVBRIDGE_ADAPTIVE_A && a.HDR10Policy().mode==DVBRIDGE_MODE_ENHANCED_DV);
+  assert(a.HDR10Policy().adaptive==a.Policy().adaptive && a.HDR10Policy().mode==DVBRIDGE_MODE_ENHANCED_DV);
+  for(auto output:{OutputMode::Disabled,OutputMode::Standard,OutputMode::HDR10,
+                   OutputMode::EnhancedDV,OutputMode::MasterReference,OutputMode::AdaptiveB}){
+    a.output=output;
+    assert(a.HDR10Policy().adaptive==DVBRIDGE_ADAPTIVE_B_FP16);
+    assert(a.HDR10Policy().tv.peak_nits==2500);
+    a.hdr10Source=HDR10SourceMode::ReferenceDV;
+    assert(a.HDR10Policy().adaptive==DVBRIDGE_ADAPTIVE_A && a.HDR10Policy().mode==DVBRIDGE_MODE_STANDARD);
+    a.hdr10PlusSource=HDR10SourceMode::HDR10PlusDV;
+    assert(a.HDR10Policy(true).adaptive==DVBRIDGE_ADAPTIVE_A && a.HDR10Policy(true).mode==DVBRIDGE_MODE_STANDARD);
+    a.hdr10Source=HDR10SourceMode::EnhancedDV;
+  }
+  a.output=OutputMode::EnhancedDV;
+  const auto& preferences=a;
+  auto probe=[&](int mode){@@PROBE@@ return policy;};
+  assert(probe(DVBRIDGE_MODE_HDR10_EXPERT).adaptive==DVBRIDGE_ADAPTIVE_A);
+  assert(probe(DVBRIDGE_MODE_ENHANCED_DV).adaptive==DVBRIDGE_ADAPTIVE_B_FP16);
+  assert(!a.disableL2Trims && !a.L2TrimsDisabled(DVBRIDGE_MODE_STANDARD));
+  a.disableL2Trims=true;
+  for(int mode=0;mode<DVBRIDGE_MODE_COUNT;++mode){
+    assert(a.L2TrimsDisabled(static_cast<dvbridge_mode>(mode))==
+        (mode==DVBRIDGE_MODE_STANDARD || mode==DVBRIDGE_MODE_MASTER_REFERENCE ||
+         mode==DVBRIDGE_MODE_REFERENCE_COMPACT || mode==DVBRIDGE_MODE_PLAYER_LED));
+    assert(!a.L2TrimsDisabled(static_cast<dvbridge_mode>(mode),true));
+  }
+  a.output=OutputMode::Standard;assert(a.Policy().mode==DVBRIDGE_MODE_REFERENCE_COMPACT);
+  a.output=OutputMode::MasterReference;assert(a.Policy().mode==DVBRIDGE_MODE_MASTER_REFERENCE);
+  auto b=a;b.disableL2Trims=false;assert(!a.SameValues(b));
 }
-'''.replace('ENUMS',enums).replace('PREFS',preferences)
-        core = Path(__file__).resolve().parents[2]/'CB1/src'
+'''.replace('ENUMS',enums).replace('PREFS',preferences).replace('@@PROBE@@',probe)
+        core = Path(os.environ.get('CB1_TEST_ENGINE', str(Path(__file__).resolve().parents[2]/'CB1')))/'src'
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary); (root/'test.cpp').write_text(program)
             built=subprocess.run(['c++','-std=c++20','-I'+str(core),'-I'+str(tree/'xbmc'),str(root/'test.cpp'),'-o',str(root/'test')],capture_output=True,text=True)
@@ -53,21 +93,21 @@ int main() {
 struct Output { int effective{}; unsigned flags{}; bool fallback{}; };
 int main() {
   Output saved{4,CDVPlaybackInfo::HDMI,false};
-  assert(std::string(CDVPlaybackInfo::RequestedPolicy(4)) == "Dolby Vision Adaptive HDR Mapping");
-  assert(std::string(CDVPlaybackInfo::Policy(saved)) == "Dolby Vision Adaptive HDR Mapping");
-  assert(CDVPlaybackInfo::Mode(saved) == "Dolby Vision Adaptive HDR Mapping");
+  assert(std::string(CDVPlaybackInfo::RequestedPolicy(4)) == "Dolby Vision Adaptive HDR Mapping (Legacy)");
+  assert(std::string(CDVPlaybackInfo::Policy(saved)) == "Dolby Vision Adaptive HDR Mapping (Legacy)");
+  assert(CDVPlaybackInfo::Mode(saved) == "Dolby Vision Adaptive HDR Mapping (Legacy)");
   saved.effective=6;
-  assert(CDVPlaybackInfo::Mode(saved) == "Dolby Vision Adaptive HDR Mapping");
-  assert(std::string(CDVPlaybackInfo::RequestedPolicy(6)) == "Dolby Vision Adaptive HDR Mapping");
+  assert(CDVPlaybackInfo::Mode(saved) == "Dolby Vision Adaptive HDR Mapping (Legacy)");
+  assert(std::string(CDVPlaybackInfo::RequestedPolicy(6)) == "Dolby Vision Adaptive HDR Mapping (Legacy)");
   saved.flags=0;
-  assert(CDVPlaybackInfo::Mode(saved) == "Kodi default");
+  assert(CDVPlaybackInfo::Mode(saved) == "Kodi Default");
   saved={3,CDVPlaybackInfo::HDR10,false};
-  assert(CDVPlaybackInfo::Mode(saved) == "HDR10 Reference Expert");
+  assert(CDVPlaybackInfo::Mode(saved) == "HDR10 LLDV Reference");
   saved={1,CDVPlaybackInfo::HDMI,false};
- assert(CDVPlaybackInfo::Mode(saved) == "Dolby Vision Standard");
-  assert(std::string(CDVPlaybackInfo::RequestedPolicy(1)) == "Dolby Vision Standard");
-  assert(std::string(CDVPlaybackInfo::RequestedPolicy(1, true)) == "Dolby Vision Reference (AI)");
-  assert(std::string(CDVPlaybackInfo::RequestedPolicy(4, true)) == "Dolby Vision Adaptive HDR Mapping (AI)");
+  assert(CDVPlaybackInfo::Mode(saved) == "Dolby Vision Reference");
+  assert(std::string(CDVPlaybackInfo::RequestedPolicy(1)) == "Dolby Vision Reference");
+  assert(std::string(CDVPlaybackInfo::RequestedPolicy(1, true)) == "Dolby Vision Rendering");
+  assert(std::string(CDVPlaybackInfo::RequestedPolicy(4, true)) == "Dolby Vision Adaptive HDR Mapping (Legacy)");
 }
 '''
         with tempfile.TemporaryDirectory() as temporary:
@@ -84,88 +124,81 @@ int main() {
         tree = Path(os.environ['KODI_NATIVE_SOURCE_TREE'])
         settings = ET.parse(tree / 'system/settings/settings.xml')
         options = settings.findall(".//setting[@id='dvbridge.outputmode']/constraints/options/option")
-        self.assertEqual([int(option.text) for option in options], [0, 4, 5, 2, 1])
+        self.assertEqual([int(option.text) for option in options], [0, 4, 5, 2, 1, 6, 7])
         self.assertIsNone(settings.find(".//setting[@id='dvbridge.adaptivefp16']"))
-        menu = (tree / 'xbmc/dialogs/DVPlaybackModes.cpp').read_text()
-        choices = re.search(r'dvChoices\[\]=\{(.*?)\};', menu, re.S).group(1)
-        self.assertEqual([int(value) for value in re.findall(r'\{(\d+),', choices)], [0, 4, 5, 2, 1, 1])
+        registry = (tree / 'xbmc/cores/VideoPlayer/CB1ToneCurveChoices.h').read_text()
+        self.assertEqual([int(value) for value in re.findall(r'PlaybackChoice\{CurveSource::Dv, (\d+),', registry)], [4, 0, 5, 2, 1, 1, 1, 6, 7])
 
-    def test_authored_fast_uses_effective_policy_without_affecting_ai_or_hdr10(self):
-        tree = Path(os.environ['KODI_NATIVE_SOURCE_TREE'])
-        from test_native_video_source import body
-        header = (tree / 'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVOutputSettings.h').read_text()
-        header = '\n'.join(line for line in header.splitlines() if not line.startswith('#include'))
-        renderer = (tree / 'xbmc/cores/VideoPlayer/VideoRenderers/DVBridgeGLES.cpp').read_text()
-        paths = [('bool CDVBridgeGLES::Prepare(', 'm_requested', 'm_effectiveMode'),
-                 ('CDVBridgeGLES::FrameStatus CDVBridgeGLES::PrepareFrame(', 'preferences', 'policy.mode'),
-                 ('CDVBridgeGLES::FrameStatus CDVBridgeGLES::PrepareHDR10AIFrame(', 'preferences', 'policy.mode')]
-        expressions = []
-        for signature, _, _ in paths:
-            expressions.append(re.search(r'dvbridge_renderer_set_fast_chroma\(m_renderer,(.*?)\);',
-                                         body(renderer, signature)).group(1))
-        telemetry = re.search(r'output.fastChroma = (.*?);', renderer).group(1)
-        fast_mode = re.search(r'output.fastRenderingMode = (.*?);', renderer).group(1)
-        program = r'''
-#include <atomic>
+    def test_legacy_fast_values_cannot_change_output_policy(self):
+        tree=Path(os.environ['KODI_NATIVE_SOURCE_TREE'])
+        header=(tree/'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVOutputSettings.h').read_text()
+        header='\n'.join(line for line in header.splitlines() if not line.startswith('#include'))
+        program=r"""
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <map>
 #include <string>
 #include <cassert>
 #define HAVE_DVBRIDGE
+#include "cores/VideoPlayer/CB1LegacyCircuits.h"
 #include "dvbridge_policy.h"
-#include "utils/DVBridgeFastRendering.h"
-#include "cores/VideoPlayer/DVDCodecs/Video/DVPlaybackInfo.h"
+#include "cb1_cmv40.h"
 struct Settings {
  std::map<std::string,int> ints;
- int GetInt(const char* key){return ints[key];} double GetNumber(const char*){return 2500;}
- bool GetBool(const char*){return false;}
+ int GetInt(const char* key){return ints[key];}
+ double GetNumber(const char*){return 2500;}
+ bool GetBool(const char* key){return ints[key];}
 };
 auto stored=std::make_shared<Settings>();
 struct Component{auto GetSettings(){return stored;}} component;
-struct CServiceBroker{static auto GetSettingsComponent(){return &component;}};
+struct CServiceBroker{static auto& GetDataCacheCore(){struct Cache{uint64_t GetVideoProcessingGeneration(){return 0;}};static Cache cache;return cache;}
+static auto GetSettingsComponent(){return &component;}};
 namespace DVBRIDGE {uint64_t NextRevision(){static uint64_t id=1;return ++id;}}
-@@HEADER@@
-bool prepare(DVBRIDGE::OutputPreferences m_requested,dvbridge_mode m_effectiveMode){return @@PREPARE@@;}
-bool frame(DVBRIDGE::OutputPreferences preferences,dvbridge_mode mode){struct {dvbridge_mode mode;}policy{mode};return @@FRAME@@;}
-bool ai(DVBRIDGE::OutputPreferences preferences,dvbridge_mode mode){struct {dvbridge_mode mode;}policy{mode};return @@AI@@;}
-void telemetry(DVBRIDGE::OutputPreferences m_requested,dvbridge_mode m_effectiveMode,bool hdr10AI,bool expected,int expectedMode){
- struct {bool fastChroma{},hdr10AI{};int fastRenderingMode{};}output;output.hdr10AI=hdr10AI;
- output.fastChroma=@@TELEMETRY@@;output.fastRenderingMode=@@FASTMODE@@;
- assert(output.fastChroma==expected && output.fastRenderingMode==expectedMode);
-}
+#include "cores/VideoPlayer/DVDCodecs/Video/DVOutputTransport.h"
+#include "utils/DVBridgeEdid.h"
+#include "cores/VideoPlayer/CB1StudioLiveEdit.h"
+@HEADER@
 int main(){using namespace DVBRIDGE;
- for(int global=0;global<3;++global) for(bool automatic:{false,true}){
-  stored->ints["dvbridge.fastchroma"]=global;automaticFastRendering=automatic;
-  for(int saved:{0,1,2,3,4,5}){
-   stored->ints["dvbridge.outputmode"]=saved;FrameOutputSettings();
-   automaticFastRendering=automatic;auto p=FrameOutputSettings();
-   assert(int(p.output)==(saved==3?5:saved));
-   assert(p.fastRenderingMode==global && p.fastChroma==(global==1 || (global==2 && automatic)));
-   for(auto mode:{DVBRIDGE_MODE_STANDARD,DVBRIDGE_MODE_MASTER_REFERENCE,DVBRIDGE_MODE_HDR10_BASIC,DVBRIDGE_MODE_HDR10_EXPERT,DVBRIDGE_MODE_ENHANCED_DV}){
-    const bool expected=mode==DVBRIDGE_MODE_STANDARD ? true : mode==DVBRIDGE_MODE_MASTER_REFERENCE ? false : p.fastChroma;
-    assert(prepare(p,mode)==expected);assert(frame(p,mode)==expected);
-    assert(ai(p,mode)==p.fastChroma);
-    telemetry(p,mode,false,expected,mode==DVBRIDGE_MODE_STANDARD?1:mode==DVBRIDGE_MODE_MASTER_REFERENCE?0:global);
-    telemetry(p,mode,true,p.fastChroma,global);
-   }
+ // Obsolete fallback values cannot change requested output or frame revision.
+ for(int saved:{0,1,2,3,4,5})for(int ai:{0,1,2}){
+  stored->ints["dvbridge.outputmode"]=saved;stored->ints["dvbridge.hdr10source"]=ai;
+  auto initial=FrameOutputSettings();
+  for(int oldFast:{0,1,2}){
+   stored->ints["dvbridge.fastchroma"]=oldFast;
+   auto current=FrameOutputSettings();
+   assert(current.SameValues(initial) && current.revision==initial.revision);
+   assert(current.Policy().mode==initial.Policy().mode);
+   assert(current.HDR10Policy().mode==initial.HDR10Policy().mode);
   }
  }
+ auto strict=FrameOutputSettings();
+ stored->ints["dvbridge.masterfallback"]=1;
+ assert(FrameOutputSettings().SameValues(strict) && FrameOutputSettings().revision==strict.revision);
+ stored->ints["dvbridge.masterfallback"]=0;
+ assert(FrameOutputSettings().SameValues(strict) && FrameOutputSettings().revision==strict.revision);
+ auto original=FrameOutputSettings();
+ stored->ints["dvbridge.disablel2"]=1;
+ auto stripped=FrameOutputSettings();
+ assert(stripped.disableL2Trims && stripped.revision!=original.revision);
+ assert(!stripped.L2TrimsDisabled(DVBRIDGE_MODE_STANDARD,true));
+ stored->ints["dvbridge.disablel2"]=0;
+ auto restored=FrameOutputSettings();
+ assert(!restored.disableL2Trims && restored.revision!=stripped.revision);
 }
-'''.replace('@@HEADER@@', header).replace('@@PREPARE@@', expressions[0]).replace('@@FRAME@@', expressions[1]).replace('@@AI@@', expressions[2]).replace('@@TELEMETRY@@', telemetry).replace('@@FASTMODE@@', fast_mode)
-        repo = Path(__file__).resolve().parents[2]
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / 'test.cpp').write_text(program)
-            built = subprocess.run(['c++', '-std=c++20', '-I'+str(tree/'xbmc'), '-I'+str(repo/'CB1/src'),
-                                    str(root/'test.cpp'), '-o', str(root/'test')], capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            run = subprocess.run([str(root/'test')], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+""".replace('@HEADER@',header)
+        engine=Path(os.environ.get('CB1_TEST_ENGINE', str(Path(__file__).resolve().parents[2]/'CB1')))
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);(root/'test.cpp').write_text(program)
+            built=subprocess.run(['c++','-std=c++20','-I'+str(engine/'src'),'-I'+str(tree/'xbmc'),str(root/'test.cpp'),'-o',str(root/'test')],capture_output=True,text=True)
+            self.assertEqual(built.returncode,0,built.stderr)
+            run=subprocess.run([str(root/'test')],capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,run.stderr)
 
     def test_requested_labels_compile_against_actual_cached_contract(self):
         tree = Path(os.environ['KODI_NATIVE_SOURCE_TREE'])
@@ -174,40 +207,39 @@ int main(){using namespace DVBRIDGE;
         from test_native_video_source import body
         native = body((tree/'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVStreamTelemetry.h').read_text(), 'struct Output')
         renderer = (tree/'xbmc/cores/VideoPlayer/VideoRenderers/DVBridgeGLES.cpp').read_text()
-        telemetry = re.search(r'output.fastChroma = (.*?);', renderer).group(1)
-        fast_mode = re.search(r'output.fastRenderingMode = (.*?);', renderer).group(1)
         # Native telemetry omits AI fields when the AI feature is not compiled.
         declarations = '''
 #include <array>
 #include "dvbridge_policy.h"
+#include "cb1_cmv40.h"
 enum class OutputReason { None };
 struct NativeOutput @@NATIVE@@;
-struct Preferences {
- bool EffectiveFastChroma(dvbridge_mode, bool ai)const{return ai;}
- int EffectiveFastRenderingMode(dvbridge_mode,bool ai)const{return ai?2:1;}
-};
-void nativeTelemetry(){NativeOutput output;Preferences m_requested;auto m_effectiveMode=DVBRIDGE_MODE_STANDARD;
- output.fastChroma=@@TELEMETRY@@;output.fastRenderingMode=@@FASTMODE@@;
- assert(!output.fastChroma && output.fastRenderingMode==1);}
-'''.replace('@@NATIVE@@', native).replace('@@TELEMETRY@@', telemetry).replace('@@FASTMODE@@', fast_mode)
+
+'''.replace('@@NATIVE@@', native)
         program = r'''
 #include "cores/VideoProcessingInfo.h"
 #include "cores/VideoPlayer/DVDCodecs/Video/DVPlaybackInfo.h"
 #include <cassert>
 @@DECLARATIONS@@
-std::string label(VideoProcessingInfo data){bool transaction=true,active=true;return @@REQUESTED@@;}
+struct VideoProcessingInfoGUI {static std::string LocalizeMode(std::string text) {return text;}};
+std::string label(VideoProcessingInfo data,bool transaction=true,bool active=true){return @@REQUESTED@@;}
 int main(){VideoProcessingInfo data;data.transaction.requested=1;
- assert(label(data)=="Dolby Vision Standard");
- data.transaction.hdr10AI=true;assert(label(data)=="Dolby Vision Reference (AI)");
- data.transaction.requested=4;assert(label(data)=="Dolby Vision Adaptive HDR Mapping (AI)");
+ assert(label(data)=="Dolby Vision Reference");
+ data.transaction.hdr10AI=true;assert(label(data)=="Dolby Vision Rendering");
+ data.transaction.requested=4;assert(label(data)=="Dolby Vision Adaptive HDR Mapping (Legacy)");
+ data.transaction.requested=3;assert(label(data)=="HDR10 LLDV Reference");
+ data.transaction.requested=9;assert(label(data)=="Dolby Vision LLDV Reference");
+ data.output.requested=9;assert(label(data,false)=="Dolby Vision LLDV Reference");
+ data.output.requested=8;assert(label(data,false)=="SDR Conversion");
+ assert(label(data,false,false).empty());
  assert(!CDVPlaybackInfo::IsHDR10AI(data.output));data.output.hdr10AI=true;
- assert(CDVPlaybackInfo::IsHDR10AI(data.output));nativeTelemetry();}
+ assert(CDVPlaybackInfo::IsHDR10AI(data.output));}
 '''.replace('@@REQUESTED@@', requested.rstrip()[:-1]).replace('@@DECLARATIONS@@', declarations)
-        repo = Path(__file__).resolve().parents[2]
+        engine = Path(os.environ.get('CB1_TEST_ENGINE', str(Path(__file__).resolve().parents[2]/'CB1')))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root/'test.cpp').write_text(program)
-            built = subprocess.run(['c++','-std=c++20','-I'+str(tree/'xbmc'),'-I'+str(repo/'CB1/src'),str(root/'test.cpp'),
+            built = subprocess.run(['c++','-std=c++20','-I'+str(tree/'xbmc'),'-I'+str(engine/'src'),str(root/'test.cpp'),
                                     '-o',str(root/'test')],capture_output=True,text=True)
             self.assertEqual(built.returncode,0,built.stderr)
             run = subprocess.run([str(root/'test')],capture_output=True,text=True)
@@ -224,14 +256,16 @@ int main(){VideoProcessingInfo data;data.transaction.requested=1;
 #include <memory>
 #include <string>
 #include <vector>
-#include "utils/DVBridgeFastRendering.h"
+#include "utils/DVBridgePresentation.h"
 #define HAVE_DVBRIDGE
 struct TiXmlNode {virtual ~TiXmlNode()=default;};
 struct TiXmlText {std::string value;explicit TiXmlText(const char* text):value(text){}};
 struct TiXmlElement:TiXmlNode {
  std::string id,text;bool hasDefault=true;TiXmlElement* next{};
  std::vector<std::unique_ptr<TiXmlElement>> children;
- TiXmlElement()=default;TiXmlElement(std::string key,std::string value):id(key),text(value){}
+ TiXmlElement()=default;explicit TiXmlElement(const char*){};
+ TiXmlElement(std::string key,std::string value):id(key),text(value){}
+ void SetAttribute(const char*,const char* value){id=value;}
  const char* Attribute(const char* key)const{return std::string(key)=="id"?id.c_str():nullptr;}
  const char* GetText()const{return text.c_str();}
  TiXmlElement* FirstChildElement(const char*)const{return children.empty()?nullptr:children.front().get();}
@@ -243,25 +277,29 @@ struct TiXmlElement:TiXmlNode {
   if(!children.empty())children.back()->next=child.get();children.push_back(std::move(child));}
  void Clear(){text.clear();}
  void LinkEndChild(TiXmlText* value){text=value->value;delete value;}
+ void LinkEndChild(TiXmlElement* child){if(!children.empty())children.back()->next=child;
+  children.emplace_back(child);}
  void RemoveAttribute(const char*){hasDefault=false;}
 };
 struct CSettingsBase {inline static std::map<std::string,std::string> loaded;
  static bool LoadValuesFromXml(const TiXmlElement* root,bool&){loaded.clear();
   for(const auto& child:root->children)loaded[child->id]=child->text;
-  return loaded["dvbridge.outputmode"]!="3" && loaded["dvbridge.fastchroma"]!="true";}
+  return loaded["dvbridge.outputmode"]!="3";}
 };
 struct CSettings:CSettingsBase {
+ static void MigrateUpscaling(const TiXmlElement&,std::unique_ptr<TiXmlElement>&){}
  bool Load(const TiXmlNode*){return true;}
  bool Load(const TiXmlElement* root,bool& updated) @@LOAD@@
 };
-int main(){for(bool reverse:{false,true})for(int saved:{0,1,2,3,4,5}){
+int main(){for(bool hasSDR:{false,true})for(bool reverse:{false,true})for(int saved:{0,1,2,3,4,5,6,7}){
  TiXmlElement root;
  if(reverse)root.Add("dvbridge.fastchroma","true");
  root.Add("dvbridge.outputmode",std::to_string(saved));
  if(!reverse)root.Add("dvbridge.fastchroma","true");
+ if(hasSDR)root.Add("dvbridge.sdrpreset","0");
  CSettings settings;bool updated=false;assert(settings.Load(&root,updated));
- assert(settings.loaded["dvbridge.outputmode"]==std::to_string(saved==3?5:saved));
- assert(settings.loaded["dvbridge.fastchroma"]=="1" && updated);
+ assert(settings.loaded["dvbridge.outputmode"]==std::to_string(saved==3 || (saved==6 && !hasSDR) ? 5 : saved));
+ assert(settings.loaded["dvbridge.fastchroma"]=="true"); // Retired, never read or migrated.
  assert(root.children[reverse?1:0]->text==std::to_string(saved));
 }}
 '''.replace('@@LOAD@@', implementation)

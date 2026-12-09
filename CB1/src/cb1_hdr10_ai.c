@@ -1,8 +1,7 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "cb1_hdr10_ai.h"
 #include "cb1_hdr10_ingress.h"
-extern enum cb1_ai_status cb1_hdr10_ingress_preview_u16(struct cb1_hdr10_ingress *,const struct pl_frame *,pl_tex *);
 #include "cb1_hdr10_statistics.h"
 #include "cb1_hdr10_quantiles.h"
 #include "cb1_hdr10_spatial.h"
@@ -12,7 +11,7 @@ extern enum cb1_ai_status cb1_hdr10_ingress_preview_u16(struct cb1_hdr10_ingress
 #include <string.h>
 #include <time.h>
 #include <GLES3/gl31.h>
-extern enum cb1_ai_status cb1_hdr10_statistics_queue_pending(struct cb1_hdr10_statistics *,pl_tex,pl_tex,struct cb1_ai_identity);
+extern enum cb1_ai_status cb1_hdr10_statistics_queue_pending(struct cb1_hdr10_statistics *,pl_tex,pl_tex,struct cb1_ai_identity,bool);
 extern enum cb1_ai_status cb1_hdr10_quantiles_queue_pending(struct cb1_hdr10_quantiles *,pl_tex,pl_tex,struct cb1_ai_identity);
 
 struct cb1_hdr10_ai {
@@ -146,8 +145,8 @@ enum cb1_ai_status cb1_hdr10_ai_submit(struct cb1_hdr10_ai *c,const struct pl_fr
     const uint64_t dispatch=now_ns();
     ++c->metrics.gpu_submissions;
     status=cb1_hdr10_ingress_validate(frame);if(status!=CB1_AI_READY)goto submit_fail;
-    const bool source_analysis=!calibration && frame->crop.x1-frame->crop.x0>=3840 &&
-        frame->crop.y1-frame->crop.y0>=1080 &&
+    const bool source_analysis=
+        frame->color.transfer==PL_COLOR_TRC_PQ &&
         frame->planes[1].texture->params.w==frame->planes[0].texture->params.w/2 &&
         frame->planes[1].texture->params.h==frame->planes[0].texture->params.h/2;
     if(!source_analysis){
@@ -157,15 +156,20 @@ enum cb1_ai_status cb1_hdr10_ai_submit(struct cb1_hdr10_ai *c,const struct pl_fr
     status=source_analysis?cb1_hdr10_extrema_submit_source(c->extrema,frame,id):
         cb1_hdr10_extrema_submit(c->extrema,c->rgb,id);if(status!=CB1_AI_PENDING)goto submit_fail;
     pl_tex bounds=cb1_hdr10_extrema_pending(c->extrema,id);
-    status=source_analysis?cb1_hdr10_statistics_queue_source(c->statistics,frame,bounds,id):
-        cb1_hdr10_statistics_queue_pending(c->statistics,c->rgb,bounds,id);
+    /* Only the frozen prefix consumes full model features; scene tracking uses L1 and motion. */
+    status=source_analysis?cb1_hdr10_statistics_queue_source(c->statistics,frame,bounds,id,calibration):
+        cb1_hdr10_statistics_queue_pending(c->statistics,c->rgb,bounds,id,calibration);
     if(status!=CB1_AI_PENDING)goto submit_fail;
     if(calibration){
-        status=cb1_hdr10_quantiles_queue_pending(c->quantiles,c->rgb,bounds,id);
+        status=source_analysis?cb1_hdr10_quantiles_queue_source(c->quantiles,frame,bounds,id):
+            cb1_hdr10_quantiles_queue_pending(c->quantiles,c->rgb,bounds,id);
         if(status!=CB1_AI_PENDING)goto submit_fail;
     }else memset(c->quantile_values,0,sizeof(c->quantile_values));
     pl_tex small;
-    status=cb1_hdr10_ingress_preview_u16(c->ingress,frame,&small);if(status!=CB1_AI_READY)goto submit_fail;
+    status=frame->color.transfer==PL_COLOR_TRC_HLG?
+        cb1_hdr10_ingress_hlg_preview(c->ingress,c->rgb,&small):
+        cb1_hdr10_ingress_preview_u16(c->ingress,frame,&small);
+    if(status!=CB1_AI_READY)goto submit_fail;
     status=calibration?cb1_hdr10_spatial_submit(c->spatial,small,id):
         cb1_hdr10_spatial_submit_motion(c->spatial,small,id);
     if(status!=CB1_AI_PENDING)goto submit_fail;
@@ -202,9 +206,11 @@ enum cb1_ai_status cb1_hdr10_ai_poll(struct cb1_hdr10_ai *c,struct cb1_ai_identi
         c->metrics.inference_ns+=elapsed_ns(inference);
         memcpy(c->calibration,temporal.calibration,sizeof(c->calibration));c->residual_valid=true;++c->metrics.inferences;
     }
-    struct cb1_ai_result result={.id=id,.pts=temporal.pts};
+    struct cb1_ai_result result={.id=id,.pts=temporal.pts,
+        .model="CB1-L1L3 " CB1_L1L3_MODEL_VERSION};
     status=cb1_l1l3_project(temporal.base,c->residual,temporal.peak,&result.raw);
     if(status!=CB1_AI_READY)return status;
+    memcpy(result.base,temporal.base,sizeof(result.base));
     c->result=result;c->result_valid=true;*out=result;return CB1_AI_READY;
 }
 void cb1_hdr10_ai_metrics(const struct cb1_hdr10_ai *c,struct cb1_hdr10_ai_metrics *out)

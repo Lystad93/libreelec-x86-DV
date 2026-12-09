@@ -3,17 +3,17 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from shipped_kodi import shipped_code
+from test_native_video_source import TREE
+from localization_helpers import english_cpp_lookup
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
 class PendingInfoTests(unittest.TestCase):
     def test_pending_transition_and_failure_are_distinct_from_next_frame(self):
-        code=shipped_code('xbmc/dialogs/GUIDialogPlayerProcessInfo.cpp')
+        code=(TREE/'xbmc/dialogs/GUIDialogPlayerProcessInfo.cpp').read_text()
         block=code.split('    const bool transaction=',1)[1].split('    SetProperty("DV.ReferenceWarning"',1)[0]
-        metadata=(ROOT/'projects/Generic/patches/kodi/kodi-9990-native-dv.patch').read_text()
-        additions='\n'.join(line[1:] for line in metadata.splitlines() if line.startswith('+') and not line.startswith('+++'))
+        additions=(TREE/'xbmc/cores/VideoPlayer/DVDCodecs/Video/DVMetadataBuffer.h').read_text()
         binding='struct SourceBinding'+additions.split('struct SourceBinding',1)[1].split('struct SourceInfo',1)[0]
         program=r'''
 #include <cassert>
@@ -26,12 +26,13 @@ using VideoProcessingReason=DVBRIDGE::OutputReason;
 using Identity=DVBRIDGE::SourceBinding;
 struct Transaction { Identity identity; int requested{},effective{},enhancement{},atomicError{}; unsigned retryCount{};
   bool restored{}; DVBRIDGE::OutputReason reason{DVBRIDGE::OutputReason::None}; const char* stage="";
-  bool hdr10AI{}; };
+  bool hdr10AI{},sdrExpanded{}; };
 struct Output { unsigned flags{},stream{},revision{}; int requested{},effective{},enhancement{};
-  DVBRIDGE::OutputReason reason{DVBRIDGE::OutputReason::None}; bool hdr10AI{}; };
-struct Data { Transaction transaction; Output output; };
-struct CDVPlaybackInfo { static const char* RequestedPolicy(int,bool=false) {return "policy";} };
+  DVBRIDGE::OutputReason reason{DVBRIDGE::OutputReason::None}; bool hdr10AI{},sdrExpanded{}; };
+struct Data { Transaction transaction; Output output; int nativeHDR10PlusFallbackLabel{}; };
+struct CDVPlaybackInfo { static const char* RequestedPolicy(int,bool=false) {return "policy";} static const char* Policy(const Output&){return "policy";} };
 struct StringUtils { template<class... T> static std::string Format(const char*,T...) {return "error";} };
+struct VideoProcessingInfoGUI { static std::string LocalizeMode(std::string text) { return text; } };
 std::map<std::string,std::string> properties;
 void SetProperty(const char* key,const std::string& value) {properties[key]=value;}
 void SetProperty(const char* key,const char* value) {properties[key]=value;}
@@ -39,7 +40,7 @@ void SetProperty(const char* key,bool value) {properties[key]=value ? "true" : "
 void update(Data data) {
   const auto active=data.output.flags;
   const auto reasonText=[](DVBRIDGE::OutputReason reason) {return reason==DVBRIDGE::OutputReason::None ? "" : "reason";};
-  const auto yesno=[](bool value) {return value ? "Yes" : "No";};
+
   const bool transaction=BLOCK
 }
 int main() {
@@ -80,7 +81,7 @@ int main() {
 '''.replace('BLOCK',block).replace('SOURCE_BINDING',binding)
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
-            (root/'check.cpp').write_text(program)
+            (root/'check.cpp').write_text(english_cpp_lookup(TREE) + program)
             build=subprocess.run(['c++','-std=c++20',str(root/'check.cpp'),'-o',str(root/'check')],capture_output=True,text=True)
             self.assertEqual(build.returncode,0,build.stderr)
             run=subprocess.run([str(root/'check')],capture_output=True,text=True)

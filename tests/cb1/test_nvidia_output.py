@@ -39,13 +39,15 @@ struct CWinSystemGbmGLESContext : CWinSystemGbm {
 int main() {
   CDRMAtomic drm;
   drm.connector.props={{"NV_HDMI_VSIF_METADATA",0},{"max bpc",12},
-      {"dithering mode",1},{"Colorspace",0},{"HDR_OUTPUT_METADATA",33}};
+      {"dithering mode",1},{"Colorspace",0},{"HDR_OUTPUT_METADATA",33},
+      {"DVBRIDGE_HDR10_DEEP_COLOR",1}};
   drm.crtc.props={{"NV_CRTC_REGAMMA_DIVISOR",17}};
   drm.plane.props={{"NV_PLANE_DEGAMMA_MULTIPLIER",19}};
   CDVBridgeState state;
   assert(state.Capture(drm));
   assert(state.Stage(drm,false));
   assert(drm.staged.at("max bpc")==8);
+  assert(drm.staged.at("DVBRIDGE_HDR10_DEEP_COLOR")==0);
   assert(drm.staged.at("NV_HDMI_VSIF_METADATA")==778);
   assert(transportBytes.size()==27 && transportBytes[0]==0x46 &&
       transportBytes[1]==0xd0 && transportBytes[2]==0 && transportBytes[3]==2);
@@ -53,10 +55,23 @@ int main() {
   assert(drm.staged.at("NV_CRTC_REGAMMA_DIVISOR")==4294967296ULL);
   assert(state.Stage(drm,true));
   assert(drm.staged.at("max bpc")==12);
+  // Preserve the captured value for admission, not as a frame-owned restore.
+  assert(state.Before("DVBRIDGE_HDR10_DEEP_COLOR")==1);
+  assert(drm.staged.at("DVBRIDGE_HDR10_DEEP_COLOR")==0);
   assert(drm.staged.at("NV_HDMI_VSIF_METADATA")==0);
   assert(drm.staged.at("HDR_OUTPUT_METADATA")==777);
   assert(drm.staged.at("NV_CRTC_REGAMMA_DIVISOR")==17);
   assert(drm.staged.at("NV_PLANE_DEGAMMA_MULTIPLIER")==19);
+  state.Restored(); assert(clones==0);
+  assert(state.Capture(drm,0,true));
+  assert(transportBytes.size()==24 && transportBytes[0]==3 &&
+      transportBytes[1]==12 && transportBytes[2]==0);
+  for(unsigned i=3;i<24;++i) assert(transportBytes[i]==0);
+  assert(state.Stage(drm,false) && state.Stage(drm,true));
+  state.Restored(); assert(clones==0);
+  assert(state.Capture(drm));
+  assert(transportBytes.size()==27 && transportBytes[0]==0x46 &&
+      transportBytes[1]==0xd0 && transportBytes[3]==2);
   state.Restored(); assert(clones==0);
   drm.connector.props["NV_HDMI_VSIF_METADATA"]=123;
   assert(!state.Capture(drm) && clones==0);
@@ -114,6 +129,9 @@ int main() {
         program=program.replace('@HDR_ADMISSION@',hdr)
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
+            gamut = folder / "windowing/gbm/SDROutputGamut.h"
+            gamut.parent.mkdir(parents=True)
+            gamut.write_text(source("xbmc/windowing/gbm/SDROutputGamut.h"))
             files = {'DRMObject.h': DRM_BOUNDARY,
                      'DRMConnector.h': '#include "DRMObject.h"\n',
                      'DRMAtomic.h': '#include "DRMObject.h"\n',
